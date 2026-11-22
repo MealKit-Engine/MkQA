@@ -19,15 +19,15 @@ namespace form = mktool::form;
 namespace {
 
 constexpr double kScanSeconds = 2.0; // new reports appear while the game runs
-// Glyphs from engine docs/TOOL_DESIGN.md section 2 (Segoe Fluent Icons / MDL2 Assets)
-constexpr const char* kIconRefresh = "\xEE\x9C\xAC";    // U+E72C
-constexpr const char* kIconFolderOpen = "\xEE\xA0\xB8"; // U+E838 show in Explorer
-constexpr const char* kIconLaunch = "\xEE\xA2\xA7";     // U+E8A7 open in its program
-constexpr const char* kIconCopy = "\xEE\xA3\x88";       // U+E8C8
-constexpr const char* kIconDelete = "\xEE\x9D\x8D";     // U+E74D delete files
-constexpr const char* kIconPlay = "\xEE\x9D\xA8";       // U+E768
-constexpr const char* kIconStop = "\xEE\x9C\x9A";       // U+E71A
-constexpr const char* kIconLanguage = "\xEF\x8A\xB7";   // U+F2B7 LocaleLanguage
+// Glyphs from engine docs/TOOL_DESIGN.md section 2 (Fluent UI System Icons, names in comments)
+constexpr const char* kIconRefresh = "\xEF\x84\xBD";    // arrow_clockwise
+constexpr const char* kIconFolderOpen = "\xEF\x90\xAE"; // folder_open show in Explorer
+constexpr const char* kIconLaunch = "\xEF\x96\x82";     // open open in its program
+constexpr const char* kIconCopy = "\xEF\x8C\xAB";       // copy
+constexpr const char* kIconDelete = "\xEF\x8D\x8C";     // delete delete files
+constexpr const char* kIconPlay = "\xEF\x98\x85";       // play
+constexpr const char* kIconStop = "\xEF\x9C\xAA";       // stop
+constexpr const char* kIconLanguage = "\xEF\x93\xB3";   // local_language LocaleLanguage
 
 // Checkbox and radio colors (engine docs/TOOL_DESIGN.md 3.1, 3.2): a gray 4 box on a gray 2 panel is about 1.25:1, so an unchecked
 // box gets a gray 9 outline (gray 11 hovered) and a checked one the accent fill with a gray 12 mark. Same as MkRender tool/App.cpp
