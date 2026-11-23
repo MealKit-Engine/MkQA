@@ -2,7 +2,7 @@
 
 A QA tool for games made with the [MealKit engine](https://github.com/MealKit-Engine/MealKit). It shows a game's bug reports, crash reports and replays in one list and opens any of them in the MealKit editor, which plays the recording and pauses where the report was made. It also runs the project's scenario tests and the engine's multiplayer test, and turns a report into a scenario test.
 
-> **Beta (v0.x).** MealKit is under active development: APIs and file formats may change between versions until v1.0, and projects are moved forward with the upgrade tool. Feedback and bug reports are welcome.
+> **Beta (v0.x).** MealKit is under active development: APIs and file formats may change between versions, and projects are moved forward with the upgrade tool. Feedback and bug reports are welcome.
 
 C++20, SDL3 + Dear ImGui (the same framework as MkAudio and MealKit Manager). MIT license.
 
