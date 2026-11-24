@@ -533,7 +533,7 @@ void App::openInEditor(const Report& report) {
     if (!report.recording.valid) return;
     const std::string editor = editorExe(m_project.engine);
     if (editor.empty()) {
-        setStatus(trf("The editor isn't built in %s (build\\Editor\\bin)", m_project.engine.c_str()), true);
+        setStatus(trf("The editor isn't built in %s (build\\<os>\\Editor\\bin)", m_project.engine.c_str()), true);
         return;
     }
     const std::vector<std::string> args = editorReplayArgs(editor, m_project, report.entry.path);
@@ -583,7 +583,7 @@ void App::refreshScenarios() { m_scenarios = m_project.valid ? listScenarios(m_p
 
 bool App::needBuild(const std::string& exe) {
     if (!exe.empty()) return false;
-    setStatus(trf("Build the game first (build.bat in %s): no executables in build\\Release\\bin", buildRoot(m_project).c_str()), true);
+    setStatus(trf("Build the game first (build.bat in %s): no executables in build\\<os>\\Release\\bin", buildRoot(m_project).c_str()), true);
     return true;
 }
 

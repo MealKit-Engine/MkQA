@@ -215,7 +215,7 @@ int runTests(const std::string& projectArg, bool mpTest) {
     if (!openProject(projectArg, project)) return 1;
     const std::string headless = mkqa::headlessExe(project);
     if (headless.empty()) {
-        std::printf("Build the game first: no %s_headless in %s/build/Release/bin\n", project.name.c_str(), mkqa::buildRoot(project).c_str());
+        std::printf("Build the game first: no %s_headless in %s/build/<os>/Release/bin\n", project.name.c_str(), mkqa::buildRoot(project).c_str());
         return 1;
     }
     int failed = 0;

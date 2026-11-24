@@ -77,7 +77,7 @@ bool readProject(const std::string& directory, Project& out);
 // The engine's per-game folder: <user data folder>/<name or MealKitGame> (Windows %LOCALAPPDATA%, macOS ~/Library/Application Support,
 // other $XDG_DATA_HOME or ~/.local/share). MEALKIT_GAME_DIR replaces the whole path (tests)
 std::string gameFolder(const std::string& name);
-// Built editor of an engine folder (build/Editor/bin/MealKitEditor[.exe]), "" if not built
+// Built editor of an engine folder (build/<os>/Editor/bin/MealKitEditor[.exe], or build/Editor/bin in older engines), "" if not built
 std::string editorExe(const std::string& engineDirectory);
 // Command line that opens the report/replay in the editor (it plays to the report's tick and pauses)
 std::vector<std::string> editorReplayArgs(const std::string& editor, const Project& project, const std::string& file);

@@ -1,4 +1,5 @@
 #include "mkqa/Reports.h"
+#include "mkqa/Tests.h"
 
 #include <mkcontract/Files.h>
 #include <mkcontract/Text.h>
@@ -327,8 +328,7 @@ std::string editorExe(const std::string& engineDirectory) {
 #else
     const char* exe = "MealKitEditor";
 #endif
-    const std::string path = mkcontract::utf8Of(mkcontract::pathOf(engineDirectory) / "build" / "Editor" / "bin" / exe);
-    return mkcontract::pathExists(path) ? path : std::string();
+    return builtFile(engineDirectory, "Editor", std::string("bin/") + exe);
 }
 
 std::vector<std::string> editorReplayArgs(const std::string& editor, const Project& project, const std::string& file) {

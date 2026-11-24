@@ -20,16 +20,29 @@ constexpr const char* kExe = ".exe";
 constexpr const char* kExe = "";
 #endif
 
+#if defined(_WIN32)
+constexpr const char* kBuildOs = "windows";
+#elif defined(__APPLE__)
+constexpr const char* kBuildOs = "macos";
+#else
+constexpr const char* kBuildOs = "linux";
+#endif
+
 std::string projectName(const Project& project) { return project.name.empty() ? std::string("MealKitGame") : project.name; }
 
-std::string releaseBin(const Project& project, const std::string& file) {
-    const std::string path = mkcontract::utf8Of(mkcontract::pathOf(buildRoot(project)) / "build" / "Release" / "bin" / file);
-    return mkcontract::pathExists(path) ? path : std::string();
-}
+std::string releaseBin(const Project& project, const std::string& file) { return builtFile(buildRoot(project), "Release", "bin/" + file); }
 
 bool startsWith(const std::string& s, const char* prefix) { return s.rfind(prefix, 0) == 0; }
 
 } // namespace
+
+std::string builtFile(const std::string& root, const std::string& config, const std::string& relative) {
+    for (const fs::path tree : {mkcontract::pathOf(root) / "build" / kBuildOs / config, mkcontract::pathOf(root) / "build" / config}) {
+        const std::string path = mkcontract::utf8Of(tree / mkcontract::pathOf(relative));
+        if (mkcontract::pathExists(path)) return path;
+    }
+    return {};
+}
 
 std::string buildRoot(const Project& project) {
     const fs::path dir = mkcontract::pathOf(project.directory);

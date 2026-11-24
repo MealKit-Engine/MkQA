@@ -216,9 +216,11 @@ void testProject(const fs::path& root) {
     CHECK(mkcontract::sameDirectory(project.engine, str(root / "engine")));
     CHECK(editorExe(project.engine).empty());
 #if defined(_WIN32)
-    write(root / "engine" / "build" / "Editor" / "bin" / "MealKitEditor.exe", bytes("x"));
+    write(root / "engine" / "build" / "windows" / "Editor" / "bin" / "MealKitEditor.exe", bytes("x"));
+#elif defined(__APPLE__)
+    write(root / "engine" / "build" / "macos" / "Editor" / "bin" / "MealKitEditor", bytes("x"));
 #else
-    write(root / "engine" / "build" / "Editor" / "bin" / "MealKitEditor", bytes("x"));
+    write(root / "engine" / "build" / "linux" / "Editor" / "bin" / "MealKitEditor", bytes("x"));
 #endif
     const std::string editor = editorExe(project.engine);
     CHECK(!editor.empty());
@@ -246,7 +248,7 @@ void testTests(const fs::path& root) {
     CHECK(mkcontract::sameDirectory(buildRoot(sample), str(engine)));
     CHECK(headlessExe(sample).empty());
 #if defined(_WIN32)
-    write(engine / "build" / "Release" / "bin" / "demo_headless.exe", bytes("x"));
+    write(engine / "build" / "Release" / "bin" / "demo_headless.exe", bytes("x")); // an old build/<config> tree is still found
 #else
     write(engine / "build" / "Release" / "bin" / "demo_headless", bytes("x"));
 #endif

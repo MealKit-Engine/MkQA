@@ -16,7 +16,10 @@ namespace mkqa {
 // Folder whose build/ holds the project's executables: the engine repo for its reference samples (samples/<name>), else the project
 // (the engine's ProjectInfo::buildRoot)
 std::string buildRoot(const Project& project);
-// build/Release/bin/<name>_headless[.exe] and <name>[.exe] of the build root ("" if not built)
+// A built file in a build tree of root: <root>/build/<os>/<config>/<relative> (engine 0.9.13 and later, os = windows, linux, macos),
+// else <root>/build/<config>/<relative> (older engines), "" if neither exists
+std::string builtFile(const std::string& root, const std::string& config, const std::string& relative);
+// bin/<name>_headless[.exe] and bin/<name>[.exe] of the build root's Release tree ("" if not built)
 std::string headlessExe(const Project& project);
 std::string gameExe(const Project& project);
 
