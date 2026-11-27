@@ -22,7 +22,7 @@ The game writes these files into its per-game user folder (`%LOCALAPPDATA%\<proj
 - **List**: newest first, with filters for kind and a search over note, scene and versions. New reports appear while the game runs.
 - **Detail**: note, `info.txt` values, recording length and seed, screenshot, crash text, log with a line filter.
 - **Buttons**:
-  - **Open in Editor**: runs `<engine>\build\Editor\bin\MealKitEditor.exe --project <project> --replay <file>`. Double-clicking a list row does the same.
+  - **Open in Editor**: runs `<engine>\build\<os>\Editor\bin\MealKitEditor.exe --project <project> --replay <file>`. Double-clicking a list row does the same.
   - **Copy Info**: copies the report info as text for an issue tracker.
   - **Show File**: opens the folder that holds the file.
   - **Save as Scenario**: copies the recording to the project's `tests/<kind>_<name>.rec` and writes `tests/<kind>_<name>.scenario` that runs to the report's tick. The game's headless build then fills in one `==` check per top-level state value (`--update-expected`); keep the checks that show the bug.
@@ -32,11 +32,11 @@ The game writes these files into its per-game user folder (`%LOCALAPPDATA%\<proj
 ## Build
 
 ```bat
-build.bat            :: build\bin\MkQA.exe + tests
+build.bat            :: build\windows\bin\MkQA.exe + tests
 build.bat install    :: also copy to %LOCALAPPDATA%\MealKit\tools\qa (the editor's [Tools] menu finds it)
 ```
 
-Other systems: `cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build && ctest --test-dir build`.
+Other systems: `cmake -S . -B build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build/linux && ctest --test-dir build/linux` (`build/<os>`: `linux`, `macos`).
 
 Command line: `MkQA [--project <folder>] [--select <report name>] [--tests] [--lang ko|en]`. Without a window: `--list` prints the reports, `--run-tests [--mp-test]` runs the scenarios (and mp_test) and exits with 1 on a failure, `--make-scenario <report name>` does Save as Scenario.
 
@@ -45,7 +45,7 @@ Command line: `MkQA [--project <folder>] [--select <report name>] [--tests] [--l
 - It doesn't link the engine: it reads only the files a game writes and starts the editor, the game's headless build and `tools/mp_test.ps1` by command line.
 - The file formats copy the engine's (`core/Zip.cpp`, `game/InputRecord.cpp`, `game/BugReport.cpp`, `game/ProjectSettings.cpp`) and the test runs read its output lines (`SCENARIO ok/FAIL`, `PASS:`/`FAIL:`); when the engine changes one, `src/Reports.cpp` or `src/Tests.cpp` and their tests change with it.
 - The user folder and project lists come from [MealKit-Contract](https://github.com/MealKit-Engine/MealKit-Contract) (`third_party/mkcontract`). SDL and Dear ImGui stay at the same versions as MkAudio and MealKit Manager.
-- Data is in `src/` (no window, under test: `build\mkqa_tests.exe`), the screen in `tool/`. Screen text is English in `tr("...")` with Korean in `src/Strings.cpp`; the tests catch missing entries.
+- Data is in `src/` (no window, under test: `build\windows\mkqa_tests.exe`), the screen in `tool/`. Screen text is English in `tr("...")` with Korean in `src/Strings.cpp`; the tests catch missing entries.
 - Contributing: see the [MealKit contributing guide](https://github.com/MealKit-Engine/.github/blob/main/CONTRIBUTING.md).
 
 ## Third-party code
