@@ -1,5 +1,7 @@
 // mkqa tests: zip reading, recordings, the report list and reports, projects. Builds a fake game folder in the temp folder.
 #include "Strings.h"
+
+#include <mkkit/StringsTest.h>
 #include "mkqa/Reports.h"
 #include "mkqa/Tests.h"
 
@@ -313,30 +315,10 @@ void testTests(const fs::path& root) {
     CHECK(!writeScenarioFromReport(empty, sample, path, error));
 }
 
-// Whether all tr("...")/trf("...") text in tool/App.cpp is in the Korean table
+// Every tr()/trf()/trn() text of the app has its Korean line (mkkit/StringsTest.h)
 void testTranslations() {
-    std::ifstream in(fs::path(MKQA_SOURCE_DIR) / "tool" / "App.cpp", std::ios::binary);
-    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    CHECK(!text.empty());
     setLanguage("ko");
-    int count = 0;
-    for (size_t pos = 0; (pos = text.find("tr", pos)) != std::string::npos; pos += 2) {
-        size_t open = pos + 2;
-        if (open < text.size() && text[open] == 'f') ++open;
-        if (text.compare(open, 2, "(\"") != 0 || (pos > 0 && (std::isalnum(static_cast<unsigned char>(text[pos - 1])) || text[pos - 1] == '_')))
-            continue;
-        std::string s;
-        for (size_t i = open + 2; i < text.size() && text[i] != '"'; ++i) {
-            if (text[i] == '\\' && i + 1 < text.size()) ++i;
-            s += text[i];
-        }
-        ++count;
-        if (std::string(tr(s.c_str())) == s) {
-            std::printf("  FAIL no Korean for \"%s\"\n", s.c_str());
-            ++g_failures;
-        }
-    }
-    CHECK(count > 20);
+    CHECK(mkkit::checkStrings(MKQA_SOURCE_DIR "/tool", &hasTranslation) == 0);
 }
 
 } // namespace

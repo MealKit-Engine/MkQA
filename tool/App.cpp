@@ -5,6 +5,7 @@
 #include <mkkit/Controls.h>
 #include <mkkit/Fonts.h>
 #include <mkkit/Form.h>
+#include <mkkit/FuzzyMatch.h>
 #include <mkkit/Language.h>
 
 #include <mkcontract/Files.h>
@@ -31,9 +32,6 @@ constexpr const char* kIconCopy = "\xEF\x8C\xAB";       // copy
 constexpr const char* kIconDelete = "\xEF\x8D\x8C";     // delete delete files
 constexpr const char* kIconPlay = "\xEF\x98\x85";       // play
 constexpr const char* kIconStop = "\xEF\x9C\xAA";       // stop
-
-// Checkbox and radio colors (engine docs/TOOL_DESIGN.md 3.1, 3.2): a gray 4 box on a gray 2 panel is about 1.25:1, so an unchecked
-// box gets a gray 9 outline (gray 11 hovered) and a checked one the accent fill with a gray 12 mark. Same as MkRender tool/App.cpp
 
 std::string lower(std::string s) {
     for (char& c : s)
@@ -76,12 +74,112 @@ std::string sizeText(uint64_t bytes) {
 
 std::string folderOf(const std::string& path) { return mkcontract::utf8Of(mkcontract::pathOf(path).parent_path()); }
 
+std::string baseName(const std::string& path) { return mkcontract::utf8Of(mkcontract::pathOf(path).stem()); }
+
 } // namespace
 
 bool App::iconButton(const char* glyph, const char* name) { return mkkit::iconButton(glyph, name, {.iconFont = iconFont}); }
 
 
-void App::init(const std::string& project, const std::string& select) {
+void App::buildCommands(const std::string& userDir) {
+    const auto project = [this] { return m_project.valid; };
+    const auto report = [this] { return !m_testsPage && selectedReport(); };
+    const auto playable = [this] { return !m_testsPage && selectedReport() && selectedReport()->recording.valid; };
+    const auto scenario = [this] { return m_testsPage && !m_testSelected.empty() && m_testSelected != "mp_test"; };
+    const auto idle = [this] {
+        const auto it = m_results.find(m_testSelected);
+        return it == m_results.end() || it->second.state != ScenarioResult::State::Running;
+    };
+    const auto list = [this] { return m_listFocused; };
+    using namespace mkkit::keys;
+    m_shell.setup(&tr, userDir, iconFont, {
+        {.name = trn("Reports"), .chord = ImGuiMod_Ctrl | ImGuiKey_1, .run = [this] { m_testsPage = false; }, .section = trn("View")},
+        {.name = trn("Tests"), .chord = ImGuiMod_Ctrl | ImGuiKey_2, .run = [this] { m_selectTests = true; }, .section = trn("View")},
+        {.name = trn("Refresh"), .chord = kRefresh,
+         .run = [this] {
+             m_listKey.clear();
+             refresh();
+             refreshScenarios();
+         },
+         .section = trn("File")},
+        {.name = trn("Open Folder"), .chord = kOpen, .enabled = [this] { return !m_folder.empty(); }, .run = [this] { showFolder(); },
+         .section = trn("File")},
+        {.name = trn("Open in Editor"), .chord = ImGuiKey_Enter, .chord2 = ImGuiKey_KeypadEnter, .enabled = playable,
+         .run = [this] { openInEditor(*selectedReport()); }, .section = trn("Edit"), .keysApply = list},
+        {.name = trn("Save as Scenario"), .enabled = playable, .run = [this] { saveAsScenario(*selectedReport()); }, .section = trn("Edit")},
+        {.name = trn("Copy Info"), .enabled = report, .run = [this] { copyInfo(*selectedReport()); }, .section = trn("Edit")},
+        {.name = trn("Show File"), .enabled = [report, scenario] { return report() || scenario(); },
+         .run = [this] {
+             const std::string path = m_testsPage ? m_testSelected : selectedReport()->entry.path;
+             SDL_OpenURL(("file:///" + folderOf(path)).c_str());
+         },
+         .section = trn("Edit")},
+        {.name = trn("Delete"), .chord = kDelete, .enabled = report, .run = [this] { m_confirmDelete = true; }, .section = trn("Edit"),
+         .keysApply = list},
+        {.name = trn("Run"), .enabled = [scenario, idle] { return scenario() && idle(); }, .run = [this] { runScenario(m_testSelected, false); },
+         .section = trn("Tests")},
+        {.name = trn("Run All"), .enabled = [this] { return !m_scenarios.empty(); }, .run = [this] { runAll(); }, .section = trn("Tests")},
+        {.name = trn("Stop"), .enabled = [this] { return m_runner.busy(); }, .run = [this] { stopRuns(); }, .section = trn("Tests")},
+        {.name = trn("Update Expected"), .enabled = [scenario, idle] { return scenario() && idle(); },
+         .run = [this] { runScenario(m_testSelected, true); }, .section = trn("Tests")},
+        {.name = trn("Run mp_test"), .enabled = [project, this] { return project() && m_mpJob == 0; }, .run = [this] { runMpTest(); },
+         .section = trn("Tests")},
+    });
+    m_shell.shortcuts.sections = {trn("File"), trn("Edit"), trn("Tests"), trn("View")};
+}
+
+void App::paletteItems(const char* query, const mkkit::Palette::Add& add) {
+    for (size_t i = 0; i < m_reports.size(); ++i) {
+        const Report& r = m_reports[i];
+        const std::string label = r.value("note").empty() ? r.entry.name : r.entry.name + "  " + r.value("note");
+        add(label, kindLabel(r.entry.kind),
+            [this, i] {
+                m_testsPage = false;
+                select(static_cast<int>(i));
+            },
+            mkkit::fuzzyScore(label, query));
+    }
+    for (const std::string& f : m_scenarios) {
+        const std::string name = baseName(f);
+        add(name, tr("Scenario"),
+            [this, f] {
+                m_selectTests = true;
+                m_testSelected = f;
+            },
+            mkkit::fuzzyScore(name, query));
+    }
+    for (const Project& p : m_projects) {
+        const std::string name = p.name.empty() ? std::string("MealKitGame") : p.name;
+        const std::string directory = p.directory;
+        add(name, tr("Game"), [this, directory] { useProject(directory); }, mkkit::fuzzyScore(name, query));
+    }
+}
+
+const Report* App::selectedReport() const {
+    return m_selected >= 0 && m_selected < static_cast<int>(m_reports.size()) ? &m_reports[static_cast<size_t>(m_selected)] : nullptr;
+}
+
+void App::showFolder() {
+    if (!m_folder.empty()) SDL_OpenURL(("file:///" + m_folder).c_str());
+}
+
+void App::copyInfo(const Report& report) {
+    SDL_SetClipboardText(report.summaryText().c_str());
+    setStatus(tr("Copied the report info. Paste it into the issue."), false);
+}
+
+void App::runAll() {
+    for (const std::string& f : m_scenarios) runScenario(f, false);
+}
+
+void App::stopRuns() {
+    m_runner.cancelPending();
+    for (auto& [id, file] : m_scenarioJobs)
+        if (m_results[file].state == ScenarioResult::State::Running) m_results[file].state = ScenarioResult::State::NotRun;
+}
+
+void App::init(const std::string& project, const std::string& select, const std::string& userDir) {
+    buildCommands(userDir);
     mkkit::loadLanguage();
     if (!languageOverride.empty()) setLanguage(languageOverride);
     m_selectName = select;
@@ -177,6 +275,8 @@ void App::frame(double dt) {
     }
     pollJobs();
     if (languageOverride.empty()) mkkit::followLanguage(); // MealKit Manager or another Mk tool changed the suite language
+    m_shell.frame([this](const char* query, const mkkit::Palette::Add& add) { paletteItems(query, add); });
+    m_listFocused = false;
 
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(viewport->WorkPos);
@@ -237,7 +337,7 @@ void App::drawTop() {
         refresh();
     }
     ImGui::SameLine();
-    if (iconButton(kIconFolderOpen, tr("Open Folder")) && !m_folder.empty()) SDL_OpenURL(("file:///" + m_folder).c_str());
+    if (iconButton(kIconFolderOpen, tr("Open Folder"))) showFolder();
     if (m_testsPage) {
         drawLanguageButton();
         return; // the filters below are for the report list
@@ -291,6 +391,7 @@ void App::drawList() {
         const std::string when = r.entry.stamp.empty() ? r.entry.name : r.entry.stamp;
         if (ImGui::Selectable(when.c_str(), m_selected == static_cast<int>(i), ImGuiSelectableFlags_SpanAllColumns))
             select(static_cast<int>(i));
+        m_listFocused = m_listFocused || ImGui::IsItemFocused();
         if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) openInEditor(r);
         ImGui::PopID();
         ImGui::TableNextColumn();
@@ -332,10 +433,7 @@ void App::drawDetail() {
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
         ImGui::SetTooltip("%s", tr("Turns the recording into a scenario test in the project's tests/ folder, with every state value at the report's tick as checks. Keep the checks that show the bug."));
     ImGui::SameLine();
-    if (iconButton(kIconCopy, tr("Copy Info"))) {
-        SDL_SetClipboardText(r.summaryText().c_str());
-        setStatus(tr("Copied the report info. Paste it into the issue."), false);
-    }
+    if (iconButton(kIconCopy, tr("Copy Info"))) copyInfo(r);
     ImGui::SameLine();
     if (iconButton(kIconFolderOpen, tr("Show File"))) SDL_OpenURL(("file:///" + folderOf(r.entry.path)).c_str());
     ImGui::SameLine();
@@ -427,7 +525,7 @@ void App::drawDeletePopup() {
         ImGui::CloseCurrentPopup();
     }
     ImGui::SameLine();
-    if (ImGui::Button(tr("Cancel")) || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
+    if (ImGui::Button(tr("Cancel")) || mkkit::cancelPressed()) ImGui::CloseCurrentPopup();
     ImGui::EndPopup();
 }
 
@@ -472,8 +570,6 @@ ImVec4 stateColor(ScenarioResult::State state) {
     }
     return ImVec4(0.686f, 0.686f, 0.686f, 1.0f);
 }
-
-std::string baseName(const std::string& path) { return mkcontract::utf8Of(mkcontract::pathOf(path).stem()); }
 
 void outputBox(const char* id, const std::string& text) {
     ImGui::InputTextMultiline(id, const_cast<char*>(text.c_str()), text.size() + 1, ImVec2(-1, -1), ImGuiInputTextFlags_ReadOnly);
@@ -540,16 +636,11 @@ void App::drawTests() {
         return;
     }
     ImGui::BeginDisabled(m_scenarios.empty());
-    if (iconButton(kIconPlay, tr("Run All")))
-        for (const std::string& f : m_scenarios) runScenario(f, false);
+    if (iconButton(kIconPlay, tr("Run All"))) runAll();
     ImGui::EndDisabled();
     ImGui::SameLine();
     ImGui::BeginDisabled(!m_runner.busy());
-    if (iconButton(kIconStop, tr("Stop"))) {
-        m_runner.cancelPending();
-        for (auto& [id, file] : m_scenarioJobs)
-            if (m_results[file].state == ScenarioResult::State::Running) m_results[file].state = ScenarioResult::State::NotRun;
-    }
+    if (iconButton(kIconStop, tr("Stop"))) stopRuns();
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", tr("Cancels the waiting runs (the running one finishes)"));
     unsigned passed = 0, failed = 0;

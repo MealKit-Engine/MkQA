@@ -80,6 +80,9 @@ constexpr mkkit::Translation kKorean[] = {
     {"Output", "출력"},
     {"Language", "언어"},
     {"Cannot save the language to %s", "%s에 언어를 저장할 수 없어요"},
+    {"View", "보기"},
+    {"Tests", "테스트"},
+    {"Edit", "편집"},
 };
 
 } // namespace

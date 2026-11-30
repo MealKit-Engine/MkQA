@@ -153,7 +153,8 @@ int main(int argc, char** argv) {
         app.iconFont = host.iconFont;
         app.renderer = host.renderer;
         app.languageOverride = common.lang;
-        app.init(project, common.select);
+        app.init(project, common.select, common.userDir("MealKit QA"));
+        app.shell().commandLine(common.commands, common.palette ? common.palette->c_str() : nullptr);
         if (testsPage) app.showTests();
     };
     hooks.frame = [&](double dt) { app.frame(dt); };

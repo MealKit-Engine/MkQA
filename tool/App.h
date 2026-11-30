@@ -5,6 +5,8 @@
 #include "mkqa/Reports.h"
 #include "mkqa/Tests.h"
 
+#include <mkkit/Shell.h>
+
 #include <map>
 #include <filesystem>
 #include <string>
@@ -24,13 +26,25 @@ public:
     SDL_Renderer* renderer = nullptr;
 
     // project: --project folder (else the most recent project); select: file name to select (--select)
-    void init(const std::string& project, const std::string& select);
+    void init(const std::string& project, const std::string& select, const std::string& userDir);
+    mkkit::Shell& shell() { return m_shell; } // command line --command, --palette
     void showTests() { m_selectTests = true; } // --tests
     void frame(double dt);
     void shutdown();
     std::string title() const;
 
 private:
+    // Commands: shortcuts, palette and the shortcuts window (engine docs/TOOL_DESIGN.md section 4 "Commands")
+    void buildCommands(const std::string& userDir);
+    void paletteItems(const char* query, const mkkit::Palette::Add& add);
+    const Report* selectedReport() const;
+    void showFolder();
+    void copyInfo(const Report& report);
+    void runAll();
+    void stopRuns();
+    mkkit::Shell m_shell;
+    bool m_listFocused = false; // Enter and Delete act on the focused report list
+
     // Flat square icon button with its name in the tooltip (engine docs/TOOL_DESIGN.md section 1); the name as the label without the icon font
     bool iconButton(const char* glyph, const char* name);
     // Language icon at the right end of the top row: the languages by their own names (engine docs/TOOL_DESIGN.md section 4 "Language")
