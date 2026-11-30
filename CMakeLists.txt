@@ -39,7 +39,7 @@ if(MKQA_BUILD_TOOL)
     endif()
 
     add_executable(MkQA WIN32 tool/main.cpp tool/App.h tool/App.cpp tool/Runner.h tool/Runner.cpp)
-    target_link_libraries(MkQA PRIVATE mkqa mkqa_imgui mkkit SDL3::SDL3-static)
+    target_link_libraries(MkQA PRIVATE mkqa mkqa_imgui mkkit_sdl_app SDL3::SDL3-static)
     target_compile_definitions(MkQA PRIVATE MKQA_VERSION="${PROJECT_VERSION}")
     set_target_properties(MkQA PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
     foreach(config Debug Release RelWithDebInfo MinSizeRel)

@@ -3,6 +3,7 @@
 #include "Strings.h"
 
 #include <mkkit/Controls.h>
+#include <mkkit/Fonts.h>
 #include <mkkit/Form.h>
 #include <mkkit/Language.h>
 
@@ -308,9 +309,10 @@ void App::drawDetail() {
     if (m_selected < 0 || m_selected >= static_cast<int>(m_reports.size())) return;
     const Report& r = m_reports[static_cast<size_t>(m_selected)];
     // Heading: when, large; the kind and size under it in the secondary step
-    ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 1.3f);
-    ImGui::TextUnformatted((r.entry.stamp.empty() ? r.entry.name : r.entry.stamp).c_str());
-    ImGui::PopFont();
+    {
+        const mkkit::FontScope title(mkkit::tokens::kSubtitle, true);
+        ImGui::TextUnformatted((r.entry.stamp.empty() ? r.entry.name : r.entry.stamp).c_str());
+    }
     ImGui::TextColored(kindColor(r.entry.kind), "%s", kindLabel(r.entry.kind));
     ImGui::SameLine();
     ImGui::TextDisabled("%s", sizeText(r.entry.bytes).c_str());

@@ -19,7 +19,7 @@ namespace mkqa::tool {
 class App {
 public:
     SDL_Window* window = nullptr;
-    bool iconFont = false; // the Segoe icon font merged into the UI font (main.cpp loadFonts)
+    bool iconFont = false; // the icon font merged into the UI font (mkkit/Fonts.h)
     std::string languageOverride; // --lang: used instead of the suite language, which isn't followed then
     SDL_Renderer* renderer = nullptr;
 
