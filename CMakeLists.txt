@@ -12,6 +12,10 @@ option(MKQA_BUILD_TOOL "Build the MkQA window (SDL3 + Dear ImGui)" ON)
 set(MKCONTRACT_BUILD_TESTS OFF)
 add_subdirectory(third_party/mkcontract)
 
+# Tool kit (MkKit, copied into third_party/mkkit with that repo's tools/vendor.ps1): look, widgets, language, window shell
+set(MKKIT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/mkkit" CACHE PATH "MkKit sources (a checkout while working on both)")
+add_subdirectory(${MKKIT_DIR} ${CMAKE_CURRENT_BINARY_DIR}/mkkit)
+
 # Data layer (no window, used by tests)
 add_library(mkqa STATIC include/mkqa/Reports.h src/Reports.cpp include/mkqa/Tests.h src/Tests.cpp src/Strings.h src/Strings.cpp)
 target_include_directories(mkqa PUBLIC include src)
@@ -39,7 +43,7 @@ if(MKQA_BUILD_TOOL)
     endif()
 
     add_executable(MkQA WIN32 tool/main.cpp tool/App.h tool/App.cpp tool/Runner.h tool/Runner.cpp)
-    target_link_libraries(MkQA PRIVATE mkqa mkqa_imgui SDL3::SDL3-static)
+    target_link_libraries(MkQA PRIVATE mkqa mkqa_imgui mkkit SDL3::SDL3-static)
     target_compile_definitions(MkQA PRIVATE MKQA_VERSION="${PROJECT_VERSION}")
     set_target_properties(MkQA PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
     foreach(config Debug Release RelWithDebInfo MinSizeRel)
