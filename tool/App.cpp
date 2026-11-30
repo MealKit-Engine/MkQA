@@ -1,7 +1,10 @@
 #include "App.h"
 
-#include "Form.h"
 #include "Strings.h"
+
+#include <mkkit/Controls.h>
+#include <mkkit/Form.h>
+#include <mkkit/Language.h>
 
 #include <mkcontract/Files.h>
 #include <mkcontract/User.h>
@@ -27,83 +30,9 @@ constexpr const char* kIconCopy = "\xEF\x8C\xAB";       // copy
 constexpr const char* kIconDelete = "\xEF\x8D\x8C";     // delete delete files
 constexpr const char* kIconPlay = "\xEF\x98\x85";       // play
 constexpr const char* kIconStop = "\xEF\x9C\xAA";       // stop
-constexpr const char* kIconLanguage = "\xEF\x93\xB3";   // local_language LocaleLanguage
 
 // Checkbox and radio colors (engine docs/TOOL_DESIGN.md 3.1, 3.2): a gray 4 box on a gray 2 panel is about 1.25:1, so an unchecked
 // box gets a gray 9 outline (gray 11 hovered) and a checked one the accent fill with a gray 12 mark. Same as MkRender tool/App.cpp
-const ImVec4 kControlOutline(0x8A / 255.0f, 0x8A / 255.0f, 0x8A / 255.0f, 1.0f);      // gray 9
-const ImVec4 kControlOutlineHover(0xAF / 255.0f, 0xAF / 255.0f, 0xAF / 255.0f, 1.0f); // gray 11
-const ImVec4 kControlMark(0xEB / 255.0f, 0xEB / 255.0f, 0xEB / 255.0f, 1.0f);         // gray 12
-const ImVec4 kAccent(0x3B / 255.0f, 0x63 / 255.0f, 0xFB / 255.0f, 1.0f);
-const ImVec4 kAccentHover(0x4B / 255.0f, 0x75 / 255.0f, 0xFF / 255.0f, 1.0f);
-const ImVec4 kAccentDown(0x27 / 255.0f, 0x4D / 255.0f, 0xEA / 255.0f, 1.0f);
-
-// Pushes the fill and mark of a checkbox or radio button in the state it is drawn in; popControlColors after
-void pushControlColors(bool on) {
-    const ImVec4 clear(0.0f, 0.0f, 0.0f, 0.0f);
-    const ImGuiStyle& s = ImGui::GetStyle();
-    ImGui::PushStyleColor(ImGuiCol_FrameBg, on ? kAccent : clear);
-    ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, on ? kAccentHover : s.Colors[ImGuiCol_FrameBg]);
-    ImGui::PushStyleColor(ImGuiCol_FrameBgActive, on ? kAccentDown : s.Colors[ImGuiCol_FrameBgHovered]);
-    ImGui::PushStyleColor(ImGuiCol_CheckMark, kControlMark);
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, s.FrameRounding * 0.5f); // a 4 px box, not the round 8 px of fields
-}
-
-void popControlColors() {
-    ImGui::PopStyleVar();
-    ImGui::PopStyleColor(4);
-}
-
-// Every checkbox goes through here, never ImGui::Checkbox (engine docs/TOOL_DESIGN.md 3.2)
-[[maybe_unused]] bool checkbox(const char* label, bool* v) {
-    const bool on = *v;
-    pushControlColors(on);
-    const bool changed = ImGui::Checkbox(label, v);
-    const float rounding = ImGui::GetStyle().FrameRounding;
-    popControlColors();
-    if (!on) {
-        // The box is the square at the start of the item (ImGui::Checkbox check_bb)
-        const ImVec2 p = ImGui::GetItemRectMin();
-        const float size = ImGui::GetFrameHeight();
-        const float width = std::max(1.0f, ImGui::GetStyle().FontScaleDpi);
-        const float inset = width * 0.5f;
-        ImGui::GetWindowDrawList()->AddRect({p.x + inset, p.y + inset}, {p.x + size - inset, p.y + size - inset},
-                                            ImGui::GetColorU32(ImGui::IsItemHovered() ? kControlOutlineHover : kControlOutline), rounding, 0, width);
-    }
-    return changed;
-}
-
-bool radioButton(const char* label, bool active) {
-    pushControlColors(active);
-    const bool pressed = ImGui::RadioButton(label, active);
-    popControlColors();
-    if (!active) {
-        // Same circle as ImGui::RadioButton: radius (square - 1) / 2 around the square's center
-        const ImVec2 p = ImGui::GetItemRectMin();
-        const float size = ImGui::GetFrameHeight();
-        const float width = std::max(1.0f, ImGui::GetStyle().FontScaleDpi);
-        const ImVec2 center(std::floor(p.x + size * 0.5f + 0.5f), std::floor(p.y + size * 0.5f + 0.5f));
-        ImGui::GetWindowDrawList()->AddCircle(center, (size - 1.0f) * 0.5f - width * 0.5f,
-                                              ImGui::GetColorU32(ImGui::IsItemHovered() ? kControlOutlineHover : kControlOutline), 0, width);
-    }
-    return pressed;
-}
-
-// Suite language (engine docs/TOOL_DESIGN.md section 4 "Language"): the "language" line of editor_settings.txt, which MealKit Manager
-// and every Mk tool read and write. Re-read once a second when the file changed, so a change anywhere shows here too
-std::filesystem::file_time_type settingsTime() {
-    std::error_code ec;
-    const std::string path = mkcontract::userPath(mkcontract::kEditorSettings);
-    if (path.empty()) return {};
-    const auto t = std::filesystem::last_write_time(std::filesystem::path(std::u8string(path.begin(), path.end())), ec);
-    return ec ? std::filesystem::file_time_type{} : t;
-}
-
-void loadSuiteLanguage(std::filesystem::file_time_type& time) {
-    const std::string code = mkcontract::editorSetting("language");
-    setLanguage(code.empty() ? "ko" : code);
-    time = settingsTime();
-}
 
 std::string lower(std::string s) {
     for (char& c : s)
@@ -148,22 +77,11 @@ std::string folderOf(const std::string& path) { return mkcontract::utf8Of(mkcont
 
 } // namespace
 
-bool App::iconButton(const char* glyph, const char* name) {
-    const std::string label = std::string(iconFont ? glyph : name) + "##" + name;
-    // Flat like the editor's icon buttons: clear until hovered
-    if (iconFont) {
-        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImGui::GetStyleColorVec4(ImGuiCol_FrameBgHovered));
-    }
-    const bool pressed = iconFont ? ImGui::Button(label.c_str(), {ImGui::GetFrameHeight(), 0}) : ImGui::Button(label.c_str());
-    if (iconFont) ImGui::PopStyleColor(2);
-    if (iconFont && ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip | ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", name);
-    return pressed;
-}
+bool App::iconButton(const char* glyph, const char* name) { return mkkit::iconButton(glyph, name, {.iconFont = iconFont}); }
 
 
 void App::init(const std::string& project, const std::string& select) {
-    loadSuiteLanguage(m_settingsTime);
+    mkkit::loadLanguage();
     if (!languageOverride.empty()) setLanguage(languageOverride);
     m_selectName = select;
     std::vector<std::string> folders;
@@ -257,11 +175,7 @@ void App::frame(double dt) {
         refreshScenarios();
     }
     pollJobs();
-    m_sinceLanguageCheck += dt;
-    if (languageOverride.empty() && m_sinceLanguageCheck >= 1.0) { // MealKit Manager or another Mk tool changed the suite language
-        m_sinceLanguageCheck = 0.0;
-        if (settingsTime() != m_settingsTime) loadSuiteLanguage(m_settingsTime);
-    }
+    if (languageOverride.empty()) mkkit::followLanguage(); // MealKit Manager or another Mk tool changed the suite language
 
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(viewport->WorkPos);
@@ -327,7 +241,7 @@ void App::drawTop() {
         drawLanguageButton();
         return; // the filters below are for the report list
     }
-    // Kind filters as chips (tool/Form.h), not a row of checkboxes
+    // Kind filters as chips (mkkit/Form.h), not a row of checkboxes
     ImGui::SameLine(0.0f, ImGui::GetStyle().ItemSpacing.x * 2.0f);
     form::chip(tr("Bug reports"), &m_showBug);
     ImGui::SameLine();
@@ -341,24 +255,10 @@ void App::drawTop() {
 }
 
 void App::drawLanguageButton() {
-    // The name in English too while another language is on, so someone who can't read it still knows the button
-    const std::string name = std::strcmp(language(), "en") == 0 ? std::string("Language") : std::string(tr("Language")) + " (Language)";
-    ImGui::SameLine();
-    ImGui::SetCursorPosX(ImGui::GetWindowContentRegionMax().x - ImGui::GetFrameHeight()); // the right end, inside the padding
-    if (iconButton(kIconLanguage, name.c_str())) ImGui::OpenPopup("##language");
-    if (ImGui::BeginPopup("##language")) {
-        for (const Language& l : kLanguages) {
-            if (ImGui::MenuItem(l.name, nullptr, std::strcmp(language(), l.code) == 0)) {
-                languageOverride.clear();
-                setLanguage(l.code);
-                if (mkcontract::setEditorSetting("language", l.code)) m_settingsTime = settingsTime();
-                else {
-                    setStatus(trf("Cannot save the language to %s", mkcontract::userPath(mkcontract::kEditorSettings).c_str()), true);
-                }
-            }
-        }
-        ImGui::EndPopup();
-    }
+    const mkkit::LanguagePick pick = mkkit::languageButton(iconFont, tr("Language"));
+    if (pick == mkkit::LanguagePick::None) return;
+    languageOverride.clear();
+    if (pick == mkkit::LanguagePick::NotSaved) setStatus(trf("Cannot save the language to %s", mkcontract::userPath(mkcontract::kEditorSettings).c_str()), true);
 }
 
 

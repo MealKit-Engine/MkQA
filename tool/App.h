@@ -35,8 +35,6 @@ private:
     bool iconButton(const char* glyph, const char* name);
     // Language icon at the right end of the top row: the languages by their own names (engine docs/TOOL_DESIGN.md section 4 "Language")
     void drawLanguageButton();
-    double m_sinceLanguageCheck = 0.0;
-    std::filesystem::file_time_type m_settingsTime{};
     void useProject(const std::string& directory);
     void refresh();
     void select(int index);

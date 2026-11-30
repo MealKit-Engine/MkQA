@@ -12,14 +12,10 @@ option(MKQA_BUILD_TOOL "Build the MkQA window (SDL3 + Dear ImGui)" ON)
 set(MKCONTRACT_BUILD_TESTS OFF)
 add_subdirectory(third_party/mkcontract)
 
-# Tool kit (MkKit, copied into third_party/mkkit with that repo's tools/vendor.ps1): look, widgets, language, window shell
-set(MKKIT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/mkkit" CACHE PATH "MkKit sources (a checkout while working on both)")
-add_subdirectory(${MKKIT_DIR} ${CMAKE_CURRENT_BINARY_DIR}/mkkit)
-
 # Data layer (no window, used by tests)
 add_library(mkqa STATIC include/mkqa/Reports.h src/Reports.cpp include/mkqa/Tests.h src/Tests.cpp src/Strings.h src/Strings.cpp)
 target_include_directories(mkqa PUBLIC include src)
-target_link_libraries(mkqa PUBLIC mkcontract)
+target_link_libraries(mkqa PUBLIC mkcontract mkkit_strings)
 target_compile_features(mkqa PUBLIC cxx_std_20)
 
 if(MKQA_BUILD_TOOL)
@@ -67,6 +63,13 @@ if(MKQA_BUILD_TOOL)
     install(FILES ${CMAKE_BINARY_DIR}/bin/mealkit-tool.txt DESTINATION .)
 endif()
 
+# Tool kit (MkKit, copied into third_party/mkkit with that repo's tools/vendor.ps1): look, widgets, language, window shell
+if(MKQA_BUILD_TOOL)
+    set(MKKIT_IMGUI_TARGET mkqa_imgui)
+endif()
+set(MKKIT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/mkkit" CACHE PATH "MkKit sources (a checkout while working on both)")
+add_subdirectory(${MKKIT_DIR} ${CMAKE_CURRENT_BINARY_DIR}/mkkit)
+
 foreach(target mkqa MkQA)
     if(NOT TARGET ${target})
         continue()
@@ -93,5 +96,4 @@ if(WIN32)
     target_sources(MkQA PRIVATE tool/res/MkQA.rc) # app icon (engine docs/TOOL_DESIGN.md section 5)
     # rc.exe reports no dependencies: without this a regenerated icon never reaches the exe
     set_source_files_properties(tool/res/MkQA.rc PROPERTIES OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tool/res/MkQA.ico")
-    target_link_libraries(MkQA PRIVATE dwmapi) # editor-colored title bar
 endif()

@@ -1,19 +1,10 @@
 #include "Strings.h"
 
-#include <cstdarg>
-#include <cstdio>
-#include <cstring>
-
 namespace mkqa {
 namespace {
 
-struct Pair {
-    const char* en;
-    const char* ko;
-};
-
 // When new text is shown on screen, add its Korean here (tests/QaTests.cpp checks that all tr text in tool/App.cpp exists)
-constexpr Pair kKorean[] = {
+constexpr mkkit::Translation kKorean[] = {
     {"Bug report", "버그 리포트"},
     {"Crash", "크래시"},
     {"Replay", "리플레이"},
@@ -91,28 +82,8 @@ constexpr Pair kKorean[] = {
     {"Cannot save the language to %s", "%s에 언어를 저장할 수 없어요"},
 };
 
-bool g_korean = true;
-
 } // namespace
 
-void setLanguage(const std::string& language) { g_korean = language != "en"; }
-
-const char* language() { return g_korean ? "ko" : "en"; }
-
-const char* tr(const char* english) {
-    if (!g_korean) return english;
-    for (const Pair& p : kKorean)
-        if (std::strcmp(p.en, english) == 0) return p.ko;
-    return english;
-}
-
-std::string trf(const char* english, ...) {
-    char buffer[1024];
-    va_list args;
-    va_start(args, english);
-    std::vsnprintf(buffer, sizeof(buffer), tr(english), args);
-    va_end(args);
-    return buffer;
-}
+const mkkit::Strings kStrings(kKorean);
 
 } // namespace mkqa
