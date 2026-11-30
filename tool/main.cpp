@@ -158,8 +158,9 @@ int main(int argc, char** argv) {
         if (testsPage) app.showTests();
     };
     hooks.frame = [&](double dt) { app.frame(dt); };
+    hooks.done = [&] { return app.wantsQuit(); };
     hooks.title = [&] { return app.title(); };
     hooks.stop = [&] { app.shutdown(); };
     // The layout folder keeps the name from before the MkQA rename
-    return mkkit::runSdlApp({.title = "MkQA", .width = 1300, .height = 820, .layoutName = "MealKit QA"}, common, hooks);
+    return mkkit::runSdlApp({.title = "MkQA", .width = 1300, .height = 820, .docking = true, .layoutName = "MealKit QA"}, common, hooks);
 }

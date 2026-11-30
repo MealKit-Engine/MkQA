@@ -5,6 +5,7 @@
 #include <mkkit/Controls.h>
 #include <mkkit/Fonts.h>
 #include <mkkit/Form.h>
+#include <mkkit/Status.h>
 #include <mkkit/FuzzyMatch.h>
 #include <mkkit/Language.h>
 
@@ -13,11 +14,13 @@
 
 #include <SDL3/SDL.h>
 #include <imgui.h>
+#include <imgui_internal.h> // DockBuilder
 
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <utility>
 
 namespace mkqa::tool {
 namespace form = mktool::form;
@@ -32,6 +35,9 @@ constexpr const char* kIconCopy = "\xEF\x8C\xAB";       // copy
 constexpr const char* kIconDelete = "\xEF\x8D\x8C";     // delete delete files
 constexpr const char* kIconPlay = "\xEF\x98\x85";       // play
 constexpr const char* kIconStop = "\xEF\x9C\xAA";       // stop
+constexpr const char* kIconBug = "\xEE\x88\x86";        // bug: the reports panel
+constexpr const char* kIconBeaker = "\xEF\x87\x97";     // beaker: the tests panel
+constexpr const char* kIconInspector = "\xEE\xA2\xBD";  // panel_right: the detail panel
 
 std::string lower(std::string s) {
     for (char& c : s)
@@ -93,7 +99,8 @@ void App::buildCommands(const std::string& userDir) {
     const auto list = [this] { return m_listFocused; };
     using namespace mkkit::keys;
     m_shell.setup(&tr, userDir, iconFont, {
-        {.name = trn("Reports"), .chord = ImGuiMod_Ctrl | ImGuiKey_1, .run = [this] { m_testsPage = false; }, .section = trn("View")},
+        {.name = trn("Reports"), .chord = ImGuiMod_Ctrl | ImGuiKey_1, .run = [] { ImGui::SetWindowFocus("###Reports"); },
+         .section = trn("View")},
         {.name = trn("Tests"), .chord = ImGuiMod_Ctrl | ImGuiKey_2, .run = [this] { m_selectTests = true; }, .section = trn("View")},
         {.name = trn("Refresh"), .chord = kRefresh,
          .run = [this] {
@@ -116,6 +123,14 @@ void App::buildCommands(const std::string& userDir) {
          .section = trn("Edit")},
         {.name = trn("Delete"), .chord = kDelete, .enabled = report, .run = [this] { m_confirmDelete = true; }, .section = trn("Edit"),
          .keysApply = list},
+        {.name = trn("Search"), .chord = kFind,
+         .run = [this] {
+             ImGui::SetWindowFocus("###Reports");
+             m_focusSearch = true;
+         },
+         .section = trn("Edit"), .flags = mkkit::kWhileTyping},
+        {.name = trn("Reset layout"), .run = [this] { m_layoutReset = true; }, .section = trn("View")},
+        {.name = trn("Quit"), .run = [this] { m_quit = true; }, .section = trn("File")},
         {.name = trn("Run"), .enabled = [scenario, idle] { return scenario() && idle(); }, .run = [this] { runScenario(m_testSelected, false); },
          .section = trn("Tests")},
         {.name = trn("Run All"), .enabled = [this] { return !m_scenarios.empty(); }, .run = [this] { runAll(); }, .section = trn("Tests")},
@@ -134,7 +149,7 @@ void App::paletteItems(const char* query, const mkkit::Palette::Add& add) {
         const std::string label = r.value("note").empty() ? r.entry.name : r.entry.name + "  " + r.value("note");
         add(label, kindLabel(r.entry.kind),
             [this, i] {
-                m_testsPage = false;
+                ImGui::SetWindowFocus("###Reports");
                 select(static_cast<int>(i));
             },
             mkkit::fuzzyScore(label, query));
@@ -262,10 +277,7 @@ void App::select(int index) {
     }
 }
 
-void App::setStatus(const std::string& text, bool error) {
-    m_status = text;
-    m_statusError = error;
-}
+void App::setStatus(const std::string& text, bool error) { m_notices.add(text, error); }
 
 void App::frame(double dt) {
     m_sinceScan += dt;
@@ -278,50 +290,77 @@ void App::frame(double dt) {
     m_shell.frame([this](const char* query, const mkkit::Palette::Add& add) { paletteItems(query, add); });
     m_listFocused = false;
 
-    const ImGuiViewport* viewport = ImGui::GetMainViewport();
-    ImGui::SetNextWindowPos(viewport->WorkPos);
-    ImGui::SetNextWindowSize(viewport->WorkSize);
-    ImGui::Begin("##qa", nullptr,
-                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus);
-    drawTop();
-    ImGui::Dummy(ImVec2(0.0f, 4.0f * form::dpi()));
-    // The two pages as a segmented control (MealKit Manager's page switch), not an ImGui tab strip
-    if (m_selectTests) m_testsPage = true;
-    m_selectTests = false;
-    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 3.0f * form::dpi()); // the track's padding
-    form::beginSegments();
-    if (form::segment(tr("Reports"), !m_testsPage)) m_testsPage = false;
-    const std::string testsLabel = trf("Tests (%u)", static_cast<unsigned>(m_scenarios.size())) + "###tests";
-    if (form::segment(testsLabel.c_str(), m_testsPage)) m_testsPage = true;
-    form::endSegments();
-    ImGui::Dummy(ImVec2(0.0f, 4.0f * form::dpi()));
-    const float statusHeight = ImGui::GetFrameHeightWithSpacing();
-    if (ImGui::BeginTable("##split", 2, ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV,
-                          ImVec2(0, ImGui::GetContentRegionAvail().y - statusHeight))) {
-        ImGui::TableSetupColumn("list", ImGuiTableColumnFlags_WidthStretch, 0.38f);
-        ImGui::TableSetupColumn("detail", ImGuiTableColumnFlags_WidthStretch, 0.62f);
-        ImGui::TableNextRow();
-        ImGui::TableNextColumn();
-        if (m_testsPage) drawTests();
-        else drawList();
-        ImGui::TableNextColumn();
-        if (m_testsPage) drawTestDetail();
-        else drawDetail();
-        ImGui::EndTable();
+    drawMenu();
+    const ImGuiID dockspace = ImGui::DockSpaceOverViewport(0, nullptr, ImGuiDockNodeFlags_PassthruCentralNode);
+    const bool first = !m_layoutDone;
+    if (first || m_layoutReset) layoutDocks(dockspace);
+    drawReportsPanel();
+    drawTestsPanel();
+    drawDetailPanel();
+    if (first && !m_selectTests) ImGui::SetWindowFocus("###Reports");
+    if (m_selectTests && !first) { // the dock tabs exist from the second frame on
+        ImGui::SetWindowFocus("###Tests");
+        m_selectTests = false;
     }
-    ImGui::Dummy(ImVec2(0.0f, 2.0f * form::dpi())); // space, not a line, above the status text
-    if (m_status.empty()) ImGui::TextDisabled("%s", m_folder.c_str());
-    else if (m_statusError) ImGui::TextColored(ImVec4(1.0f, 0.384f, 0.314f, 1.0f), "%s", m_status.c_str());
-    else ImGui::TextUnformatted(m_status.c_str());
     drawDeletePopup();
-    ImGui::End();
+    drawNotices();
 }
 
-void App::drawTop() {
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted(tr("Game"));
+void App::layoutDocks(unsigned dockspace) {
+    const bool reset = m_layoutReset;
+    m_layoutDone = true;
+    m_layoutReset = false;
+    if (!reset && ImGui::DockBuilderGetNode(dockspace) && ImGui::DockBuilderGetNode(dockspace)->IsSplitNode() &&
+        ImGui::FindWindowSettingsByID(ImHashStr("###Reports")))
+        return; // imgui.ini has a layout
+    ImGui::DockBuilderRemoveNode(dockspace);
+    ImGui::DockBuilderAddNode(dockspace, ImGuiDockNodeFlags_DockSpace);
+    ImGui::DockBuilderSetNodeSize(dockspace, ImGui::GetMainViewport()->WorkSize);
+    ImGuiID detail = dockspace;
+    const ImGuiID list = ImGui::DockBuilderSplitNode(detail, ImGuiDir_Left, 0.4f, nullptr, &detail);
+    ImGui::DockBuilderDockWindow("###Reports", list);
+    ImGui::DockBuilderDockWindow("###Tests", list);
+    ImGui::DockBuilderDockWindow("###Detail", detail);
+    ImGui::DockBuilderFinish(dockspace);
+}
+
+void App::drawMenu() {
+    if (!ImGui::BeginMainMenuBar()) return;
+    mkkit::Commands& c = m_shell.commands;
+    if (ImGui::BeginMenu(tr("File"))) {
+        c.menuItem("Open Folder");
+        c.menuItem("Refresh");
+        ImGui::Separator();
+        c.menuItem("Quit");
+        ImGui::EndMenu();
+    }
+    if (ImGui::BeginMenu(tr("Edit"))) {
+        for (const char* name : {"Open in Editor", "Save as Scenario", "Copy Info", "Show File", "Delete", "Search"}) c.menuItem(name);
+        ImGui::EndMenu();
+    }
+    if (ImGui::BeginMenu(tr("Tests"))) {
+        for (const char* name : {"Run", "Run All", "Stop", "Update Expected", "Run mp_test"}) c.menuItem(name);
+        ImGui::EndMenu();
+    }
+    if (ImGui::BeginMenu(tr("View"))) {
+        c.menuItem("Command Palette");
+        c.menuItem("Keyboard Shortcuts");
+        ImGui::Separator();
+        c.menuItem("Reports", !m_testsPage);
+        c.menuItem("Tests", m_testsPage);
+        c.menuItem("Reset layout");
+        ImGui::EndMenu();
+    }
+    ImGui::Dummy(ImVec2(ImGui::GetFontSize(), 0.0f));
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 18);
+    drawGamePicker();
+    drawLanguageButton();
+    ImGui::EndMainMenuBar();
+}
+
+void App::drawGamePicker() {
+    ImGui::TextDisabled("%s", tr("Game"));
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 16);
     const std::string current = m_project.valid ? (m_project.name.empty() ? std::string("MealKitGame") : m_project.name) : tr("(no project)");
     if (ImGui::BeginCombo("##game", current.c_str())) {
         for (const Project& p : m_projects) {
@@ -331,29 +370,78 @@ void App::drawTop() {
         if (m_projects.empty()) ImGui::TextDisabled("%s", tr("No recent projects. Open a project in the editor first."));
         ImGui::EndCombo();
     }
-    ImGui::SameLine();
-    if (iconButton(kIconRefresh, tr("Refresh"))) {
-        m_listKey.clear();
-        refresh();
-    }
-    ImGui::SameLine();
+    if (iconButton(kIconRefresh, tr("Refresh"))) m_shell.commands.run("Refresh");
     if (iconButton(kIconFolderOpen, tr("Open Folder"))) showFolder();
-    if (m_testsPage) {
-        drawLanguageButton();
-        return; // the filters below are for the report list
-    }
-    // Kind filters as chips (mkkit/Form.h), not a row of checkboxes
-    ImGui::SameLine(0.0f, ImGui::GetStyle().ItemSpacing.x * 2.0f);
-    form::chip(tr("Bug reports"), &m_showBug);
-    ImGui::SameLine();
-    form::chip(tr("Crashes"), &m_showCrash);
-    ImGui::SameLine();
-    form::chip(tr("Replays"), &m_showReplay);
-    ImGui::SameLine(0.0f, ImGui::GetStyle().ItemSpacing.x * 2.0f);
-    ImGui::SetNextItemWidth(-(ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.x)); // room for the language button
-    ImGui::InputTextWithHint("##search", tr("Search note, scene, version"), m_search, sizeof(m_search));
-    drawLanguageButton();
+    if (!m_folder.empty()) ImGui::SetItemTooltip("%s\n%s", tr("Open Folder"), m_folder.c_str());
 }
+
+std::string App::panelTitle(const char* glyph, const char* name) const {
+    return mkkit::panelTitle(iconFont ? glyph : nullptr, tr(name), name);
+}
+
+bool App::shown(const Report& r) const {
+    const Kind kind = r.entry.kind;
+    if ((kind == Kind::Bug && !m_showBug) || (kind == Kind::Crash && !m_showCrash) || (kind == Kind::Replay && !m_showReplay)) return false;
+    const std::string haystack = r.entry.name + " " + r.value("note") + " " + r.value("scene") + " " + r.value("gameVersion") + " " +
+                                 r.value("engine") + " " + r.value("commit");
+    return contains(haystack, m_search);
+}
+
+void App::drawReportsPanel() {
+    const bool visible = ImGui::Begin(panelTitle(kIconBug, "Reports").c_str());
+    // The detail panel shows what the visible list has picked; side by side, the one focused last
+    m_reportsVisible = visible;
+    if (visible && (!m_testsVisible || ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows))) m_testsPage = false;
+    if (visible) {
+        // Kind filters as chips (mkkit/Form.h), not a row of checkboxes
+        form::chip(tr("Bug reports"), &m_showBug);
+        ImGui::SameLine();
+        form::chip(tr("Crashes"), &m_showCrash);
+        ImGui::SameLine();
+        form::chip(tr("Replays"), &m_showReplay);
+        const int count = static_cast<int>(std::count_if(m_reports.begin(), m_reports.end(), [this](const Report& r) { return shown(r); }));
+        mkkit::searchField("##search", tr("Search note, scene, version"), m_search, sizeof(m_search),
+                           {.shown = count, .total = static_cast<int>(m_reports.size()), .focus = std::exchange(m_focusSearch, false)});
+        drawList();
+    }
+    ImGui::End();
+}
+
+void App::drawTestsPanel() {
+    const std::string title = panelTitle(kIconBeaker, "Tests");
+    const bool visible = ImGui::Begin(title.c_str());
+    m_testsVisible = visible;
+    if (visible) {
+        if (!m_reportsVisible || ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) m_testsPage = true;
+        drawTests();
+    }
+    ImGui::End();
+}
+
+void App::drawDetailPanel() {
+    if (ImGui::Begin(panelTitle(kIconInspector, "Detail").c_str())) {
+        if (m_testsPage) drawTestDetail();
+        else drawDetail();
+    }
+    ImGui::End();
+}
+
+void App::drawNotices() {
+    const bool busy = m_runner.busy();
+    if (!busy) m_busySince = -1.0;
+    else if (m_busySince < 0.0) m_busySince = ImGui::GetTime();
+    std::function<void()> progress;
+    if (busy)
+        progress = [this] {
+            const std::size_t left = m_scenarioJobs.size() + (m_mpJob != 0 ? 1 : 0);
+            mkkit::jobLine(trf("Running tests (%u left)", static_cast<unsigned>(left)).c_str(), ImGui::GetTime() - m_busySince);
+        };
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    const float gap = 12.0f * form::dpi();
+    m_notices.drawToast(ImVec2(vp->WorkPos.x + vp->WorkSize.x - gap, vp->WorkPos.y + vp->WorkSize.y - gap), iconFont, progress);
+}
+
+void App::emptyList(const char* sentence) { mkkit::emptyState(sentence); }
 
 void App::drawLanguageButton() {
     const mkkit::LanguagePick pick = mkkit::languageButton(iconFont, tr("Language"));
@@ -365,11 +453,15 @@ void App::drawLanguageButton() {
 
 void App::drawList() {
     if (!m_project.valid) {
-        ImGui::TextWrapped("%s", tr("Pick a game. MkQA lists the projects you opened in the editor."));
+        emptyList(tr("Pick a game. MkQA lists the projects you opened in the editor."));
         return;
     }
     if (m_reports.empty()) {
-        ImGui::TextWrapped("%s", tr("No reports yet. Press F9 in the game to save a bug report; crashes and finished matches show up here too."));
+        emptyList(tr("No reports yet. Press F9 in the game to save a bug report; crashes and finished matches show up here too."));
+        return;
+    }
+    if (std::none_of(m_reports.begin(), m_reports.end(), [this](const Report& r) { return shown(r); })) {
+        mkkit::noMatches();
         return;
     }
     if (!ImGui::BeginTable("##reports", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_BordersInnerH)) return;
@@ -381,10 +473,7 @@ void App::drawList() {
     for (size_t i = 0; i < m_reports.size(); ++i) {
         const Report& r = m_reports[i];
         const Kind kind = r.entry.kind;
-        if ((kind == Kind::Bug && !m_showBug) || (kind == Kind::Crash && !m_showCrash) || (kind == Kind::Replay && !m_showReplay)) continue;
-        const std::string haystack = r.entry.name + " " + r.value("note") + " " + r.value("scene") + " " + r.value("gameVersion") + " " +
-                                     r.value("engine") + " " + r.value("commit");
-        if (!contains(haystack, m_search)) continue;
+        if (!shown(r)) continue;
         ImGui::TableNextRow();
         ImGui::TableNextColumn();
         ImGui::PushID(static_cast<int>(i));
@@ -407,7 +496,10 @@ void App::drawList() {
 }
 
 void App::drawDetail() {
-    if (m_selected < 0 || m_selected >= static_cast<int>(m_reports.size())) return;
+    if (m_selected < 0 || m_selected >= static_cast<int>(m_reports.size())) {
+        mkkit::emptyState(tr("Pick a report to see it here."));
+        return;
+    }
     const Report& r = m_reports[static_cast<size_t>(m_selected)];
     // Heading: when, large; the kind and size under it in the secondary step
     {
@@ -632,7 +724,7 @@ void App::saveAsScenario(const Report& report) {
 
 void App::drawTests() {
     if (!m_project.valid) {
-        ImGui::TextWrapped("%s", tr("Pick a game. MkQA lists the projects you opened in the editor."));
+        emptyList(tr("Pick a game. MkQA lists the projects you opened in the editor."));
         return;
     }
     ImGui::BeginDisabled(m_scenarios.empty());
@@ -707,7 +799,7 @@ void App::drawTestDetail() {
         return;
     }
     if (m_testSelected.empty()) {
-        ImGui::TextDisabled("%s", tr("Pick a scenario. Double-click runs it."));
+        mkkit::emptyState(tr("Pick a scenario. Double-click runs it."));
         return;
     }
     const std::string f = m_testSelected;

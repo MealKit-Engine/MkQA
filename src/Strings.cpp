@@ -83,6 +83,12 @@ constexpr mkkit::Translation kKorean[] = {
     {"View", "보기"},
     {"Tests", "테스트"},
     {"Edit", "편집"},
+    {"Detail", "상세"},
+    {"Reset layout", "레이아웃 초기화"},
+    {"Quit", "끝내기"},
+    {"Search", "검색"},
+    {"Pick a report to see it here.", "리포트를 고르면 여기에 나와요."},
+    {"Running tests (%u left)", "테스트 실행 중 (%u개 남음)"},
 };
 
 } // namespace

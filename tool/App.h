@@ -1,11 +1,12 @@
 #pragma once
 
-// MkQA screen: the game's reports and replays on the left, the chosen one on the right. Window/fonts/loop are in main.cpp.
+// MkQA screen: docked panels - the game's reports and its scenario tests on the left (tabs), the chosen one on the right. Window/fonts/loop are in main.cpp.
 #include "Runner.h"
 #include "mkqa/Reports.h"
 #include "mkqa/Tests.h"
 
 #include <mkkit/Shell.h>
+#include <mkkit/Status.h>
 
 #include <map>
 #include <filesystem>
@@ -29,6 +30,7 @@ public:
     void init(const std::string& project, const std::string& select, const std::string& userDir);
     mkkit::Shell& shell() { return m_shell; } // command line --command, --palette
     void showTests() { m_selectTests = true; } // --tests
+    bool wantsQuit() const { return m_quit; }  // the "Quit" command
     void frame(double dt);
     void shutdown();
     std::string title() const;
@@ -47,12 +49,22 @@ private:
 
     // Flat square icon button with its name in the tooltip (engine docs/TOOL_DESIGN.md section 1); the name as the label without the icon font
     bool iconButton(const char* glyph, const char* name);
-    // Language icon at the right end of the top row: the languages by their own names (engine docs/TOOL_DESIGN.md section 4 "Language")
+    // Panel tab title "glyph  Name###Name" (engine docs/TOOL_DESIGN.md section 1 "Panel tabs")
+    std::string panelTitle(const char* glyph, const char* name) const;
+    // Language icon at the right end of the menu bar: the languages by their own names (engine docs/TOOL_DESIGN.md section 4 "Language")
     void drawLanguageButton();
     void useProject(const std::string& directory);
     void refresh();
     void select(int index);
-    void drawTop();
+    void drawMenu();
+    void layoutDocks(unsigned dockspace);
+    void drawGamePicker();
+    void drawReportsPanel();
+    void drawTestsPanel();
+    void drawDetailPanel();
+    void drawNotices();
+    bool shown(const Report& report) const; // passes the kind chips and the search field
+    void emptyList(const char* sentence);
     void drawList();
     void drawDetail();
     void drawDeletePopup();
@@ -85,8 +97,9 @@ private:
     float m_shotW = 0, m_shotH = 0;
     bool m_confirmDelete = false;
 
-    bool m_testsPage = false;
-    bool m_selectTests = false;                      // switch to the Tests page next frame
+    bool m_testsPage = false;                        // the detail panel shows the picked test, else the picked report
+    bool m_reportsVisible = true, m_testsVisible = false;
+    bool m_selectTests = false;                      // bring the Tests panel forward next frame
     std::vector<std::string> m_scenarios;            // full paths
     std::map<std::string, ScenarioResult> m_results; // by path
     std::map<int, std::string> m_scenarioJobs;       // job id → scenario path
@@ -96,8 +109,10 @@ private:
     std::string m_testSelected; // scenario path, "mp_test", or ""
     Runner m_runner;
 
-    std::string m_status;
-    bool m_statusError = false;
+    mkkit::Notices m_notices; // what just happened, bottom right (a failure stays until closed)
+    double m_busySince = -1.0; // when the runner's current batch began
+    bool m_layoutDone = false, m_layoutReset = false, m_focusSearch = false;
+    bool m_quit = false;
 };
 
 } // namespace mkqa::tool
