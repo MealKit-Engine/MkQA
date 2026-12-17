@@ -99,6 +99,12 @@ if(MSVC)
 endif()
 add_test(NAME mkqa_tests COMMAND mkqa_tests)
 
+if(TARGET MkQA)
+    # App icon on the window outside Windows, and beside the exe for the Linux .desktop entry (engine docs/TOOL_DESIGN.md section 5)
+    mkkit_embed_file(MkQA tool/res/MkQA.png kAppIconPng)
+    install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/tool/res/MkQA.png DESTINATION .)
+    add_custom_command(TARGET MkQA POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_SOURCE_DIR}/tool/res/MkQA.png $<TARGET_FILE_DIR:MkQA>) # in the packaged bin folder
+endif()
 if(WIN32)
     target_sources(MkQA PRIVATE tool/res/MkQA.rc) # app icon (engine docs/TOOL_DESIGN.md section 5)
     # rc.exe reports no dependencies: without this a regenerated icon never reaches the exe
