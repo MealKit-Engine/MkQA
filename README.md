@@ -27,7 +27,7 @@ The game writes these files into its per-game user folder (`%LOCALAPPDATA%\<proj
   - **Show File**: opens the folder that holds the file.
   - **Save as Scenario**: copies the recording to the project's `tests/<kind>_<name>.rec` and writes `tests/<kind>_<name>.scenario` that runs to the report's tick. The game's headless build then fills in one `==` check per top-level state value (`--update-expected`); keep the checks that show the bug.
   - **Delete**: removes the file.
-- **Tests page**: the project's `tests/*.scenario` with **Run All**, run one (double-click), **Update Expected**, the failed checks, the file and the output. **Run mp_test** runs the engine's `tools/mp_test.ps1` headless with the chosen clients and ticks. Both need the game's Release build (`build\Releasein\<name>_headless.exe`, `<name>.exe`; for the engine's reference samples, the engine's build folder).
+- **Tests page**: the project's `tests/*.scenario` with **Run All**, run one (double-click), **Update Expected**, the failed checks, the file and the output. **Run mp_test** runs the engine's `tools/mp_test.ps1` headless with the chosen clients and ticks. Both need the game's Release build (`build\<os>\Release\bin\<name>_headless.exe`, `<name>.exe`; for the engine's reference samples, the engine's build folder).
 
 ## Build
 
@@ -58,3 +58,5 @@ Command line: `MkQA [--project <folder>] [--select <report name>] [--tests] [--l
 | `third_party/imgui` | Dear ImGui (docking) | MIT |
 | `third_party/mkcontract` | MealKit tool contract library | MIT |
 | `third_party/mkkit` | MealKit tool kit (theme, widgets, strings) | MIT |
+| `third_party/fluent-icons` | Fluent UI System Icons (icon font) | MIT |
+| `third_party/pretendard` | Pretendard (UI font) | OFL-1.1 |
