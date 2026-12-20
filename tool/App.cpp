@@ -2,6 +2,7 @@
 
 #include "Strings.h"
 
+#include <mkkit/Style.h>
 #include <mkkit/Controls.h>
 #include <mkkit/Fonts.h>
 #include <mkkit/Form.h>
@@ -37,6 +38,8 @@ constexpr const char* kIconPlay = "\xEF\x98\x85";       // play
 constexpr const char* kIconStop = "\xEF\x9C\xAA";       // stop
 constexpr const char* kIconBug = "\xEE\x88\x86";        // bug: the reports panel
 constexpr const char* kIconBeaker = "\xEF\x87\x97";     // beaker: the tests panel
+constexpr const char* kIconSave = "\xEF\x99\xBF";       // save
+constexpr const char* kIconAccept = "\xEF\x8A\x94";     // checkmark
 constexpr const char* kIconInspector = "\xEE\xA2\xBD";  // panel_right: the detail panel
 
 std::string lower(std::string s) {
@@ -58,9 +61,9 @@ const char* kindLabel(Kind kind) {
 
 ImVec4 kindColor(Kind kind) {
     switch (kind) {
-    case Kind::Bug: return ImVec4(0.949f, 0.580f, 0.137f, 1.0f);
-    case Kind::Crash: return ImVec4(1.0f, 0.384f, 0.314f, 1.0f);
-    case Kind::Replay: return ImVec4(0.55f, 0.75f, 0.95f, 1.0f);
+    case Kind::Bug: return mkkit::warning();
+    case Kind::Crash: return mkkit::danger();
+    case Kind::Replay: return mkkit::accent();
     }
     return ImVec4(1, 1, 1, 1);
 }
@@ -506,7 +509,7 @@ void App::drawList() {
         ImGui::TableNextColumn();
         ImGui::TextColored(kindColor(kind), "%s", kindLabel(kind));
         ImGui::TableNextColumn();
-        if (!r.error.empty()) ImGui::TextColored(ImVec4(1.0f, 0.384f, 0.314f, 1.0f), "%s", r.error.c_str());
+        if (!r.error.empty()) ImGui::TextColored(mkkit::danger(), "%s", r.error.c_str());
         else if (kind == Kind::Replay)
             ImGui::TextDisabled("%s", trf("%u player(s), %u s", r.recording.players, r.recording.ticks / std::max(1u, m_project.tickRate)).c_str());
         else if (!r.value("note").empty()) ImGui::TextUnformatted(r.value("note").c_str());
@@ -540,19 +543,19 @@ void App::drawDetail() {
                                          : tr("This report has no input recording (made outside a match)"));
     ImGui::SameLine();
     ImGui::BeginDisabled(!playable);
-    if (ImGui::Button(tr("Save as Scenario"))) saveAsScenario(r);
+    if (mkkit::actionButton(kIconSave, tr("Save as Scenario"), {.primary = true, .iconFont = iconFont})) saveAsScenario(r);
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
         ImGui::SetTooltip("%s", tr("Turns the recording into a scenario test in the project's tests/ folder, with every state value at the report's tick as checks. Keep the checks that show the bug."));
     ImGui::SameLine();
-    if (iconButton(kIconCopy, tr("Copy Info"))) copyInfo(r);
+    if (mkkit::actionButton(kIconCopy, tr("Copy Info"), {.iconFont = iconFont})) copyInfo(r);
     ImGui::SameLine();
-    if (iconButton(kIconFolderOpen, tr("Show File"))) SDL_OpenURL(("file:///" + folderOf(r.entry.path)).c_str());
+    if (mkkit::actionButton(kIconFolderOpen, tr("Show File"), {.iconFont = iconFont})) SDL_OpenURL(("file:///" + folderOf(r.entry.path)).c_str());
     ImGui::SameLine();
-    if (iconButton(kIconDelete, tr("Delete"))) m_confirmDelete = true;
+    if (mkkit::actionButton(kIconDelete, tr("Delete"), {.iconFont = iconFont})) m_confirmDelete = true;
 
     if (!r.error.empty()) {
-        ImGui::TextColored(ImVec4(1.0f, 0.384f, 0.314f, 1.0f), "%s", trf("Cannot read: %s", r.error.c_str()).c_str());
+        ImGui::TextColored(mkkit::danger(), "%s", trf("Cannot read: %s", r.error.c_str()).c_str());
         return;
     }
     if (!r.value("note").empty()) {
@@ -605,8 +608,8 @@ void App::drawDetail() {
                 const std::string line = r.log.substr(start, end - start);
                 start = end + 1;
                 if (!contains(line, m_logFilter)) continue;
-                if (line.find("ERROR") != std::string::npos) ImGui::TextColored(ImVec4(1.0f, 0.384f, 0.314f, 1.0f), "%s", line.c_str());
-                else if (line.find("WARN") != std::string::npos) ImGui::TextColored(ImVec4(0.949f, 0.580f, 0.137f, 1.0f), "%s", line.c_str());
+                if (line.find("ERROR") != std::string::npos) ImGui::TextColored(mkkit::danger(), "%s", line.c_str());
+                else if (line.find("WARN") != std::string::npos) ImGui::TextColored(mkkit::warning(), "%s", line.c_str());
                 else ImGui::TextUnformatted(line.c_str());
             }
         }
@@ -675,12 +678,12 @@ const char* stateLabel(ScenarioResult::State state) {
 
 ImVec4 stateColor(ScenarioResult::State state) {
     switch (state) {
-    case ScenarioResult::State::Passed: return ImVec4(0.176f, 0.710f, 0.455f, 1.0f);
-    case ScenarioResult::State::Failed: return ImVec4(1.0f, 0.384f, 0.314f, 1.0f);
-    case ScenarioResult::State::Running: return ImVec4(0.949f, 0.580f, 0.137f, 1.0f);
+    case ScenarioResult::State::Passed: return mkkit::good();
+    case ScenarioResult::State::Failed: return mkkit::danger();
+    case ScenarioResult::State::Running: return mkkit::warning();
     case ScenarioResult::State::NotRun: break;
     }
-    return ImVec4(0.686f, 0.686f, 0.686f, 1.0f);
+    return ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled);
 }
 
 void outputBox(const char* id, const std::string& text) {
@@ -748,11 +751,11 @@ void App::drawTests() {
         return;
     }
     ImGui::BeginDisabled(m_scenarios.empty());
-    if (iconButton(kIconPlay, tr("Run All"))) runAll();
+    if (mkkit::actionButton(kIconPlay, tr("Run All"), {.primary = true, .iconFont = iconFont})) runAll();
     ImGui::EndDisabled();
     ImGui::SameLine();
     ImGui::BeginDisabled(!m_runner.busy());
-    if (iconButton(kIconStop, tr("Stop"))) stopRuns();
+    if (mkkit::actionButton(kIconStop, tr("Stop"), {.iconFont = iconFont})) stopRuns();
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", tr("Cancels the waiting runs (the running one finishes)"));
     unsigned passed = 0, failed = 0;
@@ -806,7 +809,7 @@ void App::drawTests() {
     m_mpTicks = std::clamp(m_mpTicks, 60, 100000);
     ImGui::SameLine();
     ImGui::BeginDisabled(m_mpJob != 0);
-    if (ImGui::Button(tr("Run mp_test"))) runMpTest();
+    if (mkkit::actionButton(kIconPlay, tr("Run mp_test"), {.iconFont = iconFont})) runMpTest();
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
         ImGui::SetTooltip("%s", tr("Host + clients with bot input on this PC, headless: passes when every peer has the same state hash"));
@@ -841,15 +844,15 @@ void App::drawTestDetail() {
         ImGui::TextDisabled("%s", trf("%u check(s), %u failed", r.checks, r.failed).c_str());
     }
     ImGui::BeginDisabled(r.state == ScenarioResult::State::Running);
-    if (iconButton(kIconPlay, tr("Run"))) runScenario(f, false);
+    if (mkkit::actionButton(kIconPlay, tr("Run"), {.iconFont = iconFont})) runScenario(f, false);
     ImGui::SameLine();
-    if (ImGui::Button(tr("Update Expected"))) runScenario(f, true);
+    if (mkkit::actionButton(kIconAccept, tr("Update Expected"), {.iconFont = iconFont})) runScenario(f, true);
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
         ImGui::SetTooltip("%s", tr("Rewrites the == values in the file with the current results (when the rules changed on purpose)"));
     ImGui::SameLine();
-    if (iconButton(kIconFolderOpen, tr("Show File"))) SDL_OpenURL(("file:///" + folderOf(f)).c_str());
-    for (const std::string& line : r.failures) ImGui::TextColored(ImVec4(1.0f, 0.384f, 0.314f, 1.0f), "%s", line.c_str());
+    if (mkkit::actionButton(kIconFolderOpen, tr("Show File"), {.iconFont = iconFont})) SDL_OpenURL(("file:///" + folderOf(f)).c_str());
+    for (const std::string& line : r.failures) ImGui::TextColored(mkkit::danger(), "%s", line.c_str());
     if (!ImGui::BeginTabBar("##testtabs")) return;
     if (ImGui::BeginTabItem(tr("File"))) {
         std::string text;
