@@ -84,7 +84,16 @@ std::string baseName(const std::string& path) { return mkcontract::utf8Of(mkcont
 
 } // namespace
 
-bool App::iconButton(const char* glyph, const char* name) { return mkkit::iconButton(glyph, name, {.iconFont = iconFont}); }
+bool App::iconButton(const char* glyph, const char* name) {
+    const bool clicked = mkkit::iconButton(glyph, name, {.iconFont = iconFont});
+    // Every icon action has a second way in: a right-click item with its name (TOOL_DESIGN section 1)
+    bool picked = false;
+    if (ImGui::BeginPopupContextItem()) {
+        picked = ImGui::MenuItem(iconFont ? (std::string(glyph) + "  " + name).c_str() : name);
+        ImGui::EndPopup();
+    }
+    return clicked || picked;
+}
 
 
 void App::buildCommands(const std::string& userDir) {
@@ -482,6 +491,17 @@ void App::drawList() {
             select(static_cast<int>(i));
         m_listFocused = m_listFocused || ImGui::IsItemFocused();
         if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) openInEditor(r);
+        if (ImGui::BeginPopupContextItem()) {
+            select(static_cast<int>(i)); // the commands act on the selected report
+            mkkit::Commands& c = m_shell.commands;
+            c.menuItem("Open in Editor", false, kIconLaunch);
+            c.menuItem("Save as Scenario");
+            c.menuItem("Copy Info", false, kIconCopy);
+            c.menuItem("Show File", false, kIconFolderOpen);
+            ImGui::Separator();
+            c.menuItem("Delete", false, kIconDelete);
+            ImGui::EndPopup();
+        }
         ImGui::PopID();
         ImGui::TableNextColumn();
         ImGui::TextColored(kindColor(kind), "%s", kindLabel(kind));
@@ -759,6 +779,14 @@ void App::drawTests() {
             ImGui::PushID(f.c_str());
             if (ImGui::Selectable(baseName(f).c_str(), m_testSelected == f, ImGuiSelectableFlags_SpanAllColumns)) m_testSelected = f;
             if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) runScenario(f, false);
+            if (ImGui::BeginPopupContextItem()) {
+                m_testSelected = f; // the commands act on the selected scenario
+                mkkit::Commands& c = m_shell.commands;
+                c.menuItem("Run", false, kIconPlay);
+                c.menuItem("Update Expected");
+                c.menuItem("Show File", false, kIconFolderOpen);
+                ImGui::EndPopup();
+            }
             ImGui::PopID();
             ImGui::TableNextColumn();
             const auto it = m_results.find(f);
