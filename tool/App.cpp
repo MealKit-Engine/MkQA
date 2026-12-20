@@ -35,6 +35,7 @@ constexpr const char* kIconLaunch = "\xEF\x96\x82";     // open open in its prog
 constexpr const char* kIconCopy = "\xEF\x8C\xAB";       // copy
 constexpr const char* kIconDelete = "\xEF\x8D\x8C";     // delete delete files
 constexpr const char* kIconPlay = "\xEF\x98\x85";       // play
+constexpr const char* kIconCancel = "\xEF\x8D\xA9"; // dismiss
 constexpr const char* kIconStop = "\xEF\x9C\xAA";       // stop
 constexpr const char* kIconBug = "\xEE\x88\x86";        // bug: the reports panel
 constexpr const char* kIconBeaker = "\xEF\x87\x97";     // beaker: the tests panel
@@ -632,7 +633,7 @@ void App::drawDeletePopup() {
     }
     const Entry entry = m_reports[static_cast<size_t>(m_selected)].entry;
     ImGui::TextUnformatted(trf("Delete %s? This can't be undone.", entry.name.c_str()).c_str());
-    if (ImGui::Button(tr("Delete"))) {
+    if (mkkit::actionButton(kIconDelete, tr("Delete"), {.primary = true, .iconFont = iconFont})) {
         std::string error;
         if (removeEntry(entry, error)) setStatus(trf("Deleted %s", entry.name.c_str()), false);
         else setStatus(trf("Cannot delete %s: %s", entry.name.c_str(), error.c_str()), true);
@@ -640,7 +641,7 @@ void App::drawDeletePopup() {
         ImGui::CloseCurrentPopup();
     }
     ImGui::SameLine();
-    if (ImGui::Button(tr("Cancel")) || mkkit::cancelPressed()) ImGui::CloseCurrentPopup();
+    if (mkkit::actionButton(kIconCancel, tr("Cancel"), {.iconFont = iconFont}) || mkkit::cancelPressed()) ImGui::CloseCurrentPopup();
     ImGui::EndPopup();
 }
 
