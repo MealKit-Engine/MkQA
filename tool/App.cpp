@@ -769,9 +769,12 @@ void App::drawTests() {
     ImGui::SameLine();
     ImGui::TextDisabled("%s", trf("%u passed, %u failed", passed, failed).c_str());
 
-    if (m_scenarios.empty())
-        ImGui::TextWrapped("%s", tr("No scenario tests in tests/. Save one from a report ([Save as Scenario]) or from editor play."));
-    else if (ImGui::BeginTable("##scenarios", 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_BordersInnerH,
+    if (m_scenarios.empty()) {
+        // In a child as tall as the table, so the mp_test row below stays put
+        ImGui::BeginChild("##noscenarios", ImVec2(0, ImGui::GetContentRegionAvail().y - ImGui::GetFrameHeightWithSpacing() * 4.0f));
+        mkkit::emptyState(tr("No scenario tests in tests/. Save one from a report ([Save as Scenario]) or from editor play."));
+        ImGui::EndChild();
+    } else if (ImGui::BeginTable("##scenarios", 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_BordersInnerH,
                                ImVec2(0, ImGui::GetContentRegionAvail().y - ImGui::GetFrameHeightWithSpacing() * 4.0f))) {
         ImGui::TableSetupScrollFreeze(0, 1);
         ImGui::TableSetupColumn(tr("Scenario"), ImGuiTableColumnFlags_WidthStretch);
