@@ -234,6 +234,9 @@ void testProject(const fs::path& root) {
     CHECK(project.tickRate == 30);
     CHECK(mkcontract::sameDirectory(project.engine, project.directory)); // no engine line: the engine repo itself
     CHECK(!readProject(str(root / "nothing"), project));
+    // A relative engine line is read from the project folder, not from where MkQA was started
+    write(root / "games" / "near" / "mealkit.project", bytes("name near\nengine ../../engine\n"));
+    CHECK(readProject(str(root / "games" / "near"), project) && mkcontract::sameDirectory(project.engine, str(root / "engine")));
 
     CHECK(fs::path(gameFolder("mygame")).filename() == "mygame" || std::getenv("MEALKIT_GAME_DIR"));
     CHECK(fs::path(gameFolder("")).filename() == "MealKitGame" || std::getenv("MEALKIT_GAME_DIR"));

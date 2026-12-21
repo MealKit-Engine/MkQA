@@ -68,7 +68,7 @@ bool loadReport(const Entry& entry, Report& out);
 struct Project {
     std::string directory;
     std::string name;     // "" → the engine uses "MealKitGame"
-    std::string engine;   // engine line, else the project folder itself (the engine repo)
+    std::string engine;   // engine line, else the engine the folder is in, else the folder itself
     uint32_t tickRate = 30;
     bool valid = false;
 };

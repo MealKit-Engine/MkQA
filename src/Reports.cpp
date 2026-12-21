@@ -2,6 +2,7 @@
 #include "mkqa/Tests.h"
 
 #include <mkcontract/Files.h>
+#include <mkcontract/Project.h>
 #include <mkcontract/Text.h>
 
 #include <algorithm>
@@ -291,12 +292,14 @@ bool loadReport(const Entry& entry, Report& out) {
 
 bool readProject(const std::string& directory, Project& out) {
     out = Project{};
-    out.directory = mkcontract::normalizeDirectory(directory);
-    const std::string file = mkcontract::joinPath(out.directory, "mealkit.project");
+    mkcontract::ProjectInfo info;
+    mkcontract::readProject(directory, info); // false also without a name, which is a project here (the game is "MealKitGame")
+    out.directory = info.directory;
+    const std::string file = mkcontract::joinPath(out.directory, mkcontract::kProjectFile);
     if (!mkcontract::pathExists(file)) return false;
-    out.name = mkcontract::readKey(file, "name");
-    out.engine = mkcontract::readKey(file, "engine");
-    out.engine = out.engine.empty() ? out.directory : mkcontract::normalizeDirectory(out.engine);
+    out.name = info.name;
+    out.engine = info.engine.empty() ? mkcontract::projectEngine(info) : info.engine;
+    if (out.engine.empty()) out.engine = out.directory;
     const std::string rate = mkcontract::readKey(file, "tickRate");
     if (!rate.empty()) out.tickRate = static_cast<uint32_t>(std::strtoul(rate.c_str(), nullptr, 10));
     if (out.tickRate == 0) out.tickRate = 30;
