@@ -18,7 +18,8 @@ The game writes these files into its per-game user folder (`%LOCALAPPDATA%\<proj
 
 ## Screen
 
-- **Game**: the project from `--project`, then the projects recently opened in the editor (the shared MealKit user folder, read with [mkcontract](https://github.com/MealKit-Engine/MealKit-Contract)).
+- **Project**: the one from `--project`; without it, a start screen with the suite's recent projects (the shared MealKit user folder, read with [mkcontract](https://github.com/MealKit-Engine/MealKit-Contract)) and [Open folder...]. The project menu at the right of the menu bar switches projects and opens this one in the editor or another tool. A project opened here joins the recent list.
+- **Status bar**: failed tests, the selected file, and how many reports and tests there are.
 - **List**: newest first, with filters for kind and a search over note, scene and versions. New reports appear while the game runs.
 - **Detail**: note, `info.txt` values, recording length and seed, screenshot, crash text, log with a line filter.
 - **Buttons**:

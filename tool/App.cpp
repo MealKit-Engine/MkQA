@@ -4,6 +4,8 @@
 
 #include <mkkit/Style.h>
 #include <mkkit/Controls.h>
+#include <mkkit/List.h>
+#include <mkkit/StatusBar.h>
 #include <mkkit/Fonts.h>
 #include <mkkit/Form.h>
 #include <mkkit/Status.h>
@@ -38,6 +40,7 @@ constexpr const char* kIconPlay = "\xEF\x98\x85";       // play
 constexpr const char* kIconCancel = "\xEF\x8D\xA9"; // dismiss
 constexpr const char* kIconStop = "\xEF\x9C\xAA";       // stop
 constexpr const char* kIconBug = "\xEE\x88\x86";        // bug: the reports panel
+constexpr const char* kIconWarning = "\xEF\xA1\xA9";     // warning: a crash
 constexpr const char* kIconBeaker = "\xEF\x87\x97";     // beaker: the tests panel
 constexpr const char* kIconSave = "\xEF\x99\xBF";       // save
 constexpr const char* kIconAccept = "\xEF\x8A\x94";     // checkmark
@@ -67,6 +70,19 @@ ImVec4 kindColor(Kind kind) {
     case Kind::Replay: return mkkit::accent();
     }
     return ImVec4(1, 1, 1, 1);
+}
+
+// The kind's glyph in its color on a tile; without the icon font a dot
+void kindPicture(ImDrawList& draw, ImVec2 min, float size, Kind kind, bool iconFont) {
+    const ImU32 color = ImGui::GetColorU32(kindColor(kind));
+    draw.AddRectFilled(min, ImVec2(min.x + size, min.y + size), ImGui::GetColorU32(ImGuiCol_FrameBg), 4.0f * form::dpi());
+    if (!iconFont) {
+        draw.AddCircleFilled(ImVec2(min.x + size * 0.5f, min.y + size * 0.5f), size * 0.15f, color);
+        return;
+    }
+    const char* glyph = kind == Kind::Bug ? kIconBug : kind == Kind::Crash ? kIconWarning : kIconPlay;
+    const ImVec2 text = ImGui::CalcTextSize(glyph);
+    draw.AddText(ImVec2(min.x + (size - text.x) * 0.5f, min.y + (size - text.y) * 0.5f), color, glyph);
 }
 
 std::string listKey(const std::vector<Entry>& entries) {
@@ -122,7 +138,8 @@ void App::buildCommands(const std::string& userDir) {
              refreshScenarios();
          },
          .section = trn("File")},
-        {.name = trn("Open Folder"), .chord = kOpen, .enabled = [this] { return !m_folder.empty(); }, .run = [this] { showFolder(); },
+        {.name = trn("Open Project Folder..."), .chord = kOpen, .run = [this] { browse(); }, .section = trn("File")},
+        {.name = trn("Show Report Folder"), .enabled = [this] { return !m_folder.empty(); }, .run = [this] { showFolder(); },
          .section = trn("File")},
         {.name = trn("Open in Editor"), .chord = ImGuiKey_Enter, .chord2 = ImGuiKey_KeypadEnter, .enabled = playable,
          .run = [this] { openInEditor(*selectedReport()); }, .section = trn("Edit"), .keysApply = list},
@@ -176,10 +193,9 @@ void App::paletteItems(const char* query, const mkkit::Palette::Add& add) {
             },
             mkkit::fuzzyScore(name, query));
     }
-    for (const Project& p : m_projects) {
-        const std::string name = p.name.empty() ? std::string("MealKitGame") : p.name;
+    for (const mkcontract::ProjectInfo& p : m_known) {
         const std::string directory = p.directory;
-        add(name, tr("Game"), [this, directory] { useProject(directory); }, mkkit::fuzzyScore(name, query));
+        if (p.valid) add(p.name, tr("Project"), [this, directory] { useProject(directory); }, mkkit::fuzzyScore(p.name, query));
     }
 }
 
@@ -211,21 +227,28 @@ void App::init(const std::string& project, const std::string& select, const std:
     mkkit::loadLanguage();
     if (!languageOverride.empty()) setLanguage(languageOverride);
     m_selectName = select;
-    std::vector<std::string> folders;
-    if (!project.empty()) folders.push_back(project);
-    for (const std::string& f : mkcontract::recentProjects()) folders.push_back(f);
-    for (const std::string& f : folders) {
-        Project p;
-        if (!readProject(f, p)) continue;
-        bool seen = false;
-        for (const Project& q : m_projects) seen = seen || mkcontract::sameDirectory(q.directory, p.directory);
-        if (!seen) m_projects.push_back(p);
+    m_remember = !userDir.empty();
+    m_icons.setRenderer(renderer);
+    m_picker.icon = [this](const mkcontract::ProjectInfo& p) { return m_icons.get(p); };
+    m_picker.iconFont = iconFont;
+    m_picker.self = "MkQA";
+    m_picker.launch = [this](const std::string& name, const std::vector<std::string>& args) {
+        std::string error;
+        if (!mkkit::launch(args, error)) setStatus(trf("Cannot start %s: %s", name.c_str(), error.c_str()), true);
+    };
+    m_known = mkcontract::knownProjects(20);
+    if (!project.empty()) {
+        useProject(project);
+        return;
     }
-    if (!m_projects.empty()) useProject(m_projects[0].directory);
-    else if (!project.empty()) setStatus(trf("%s has no mealkit.project", project.c_str()), true);
+    for (const std::string& f : mkcontract::recentProjects()) { // the game worked on last
+        Project p;
+        if (readProject(f, p) && useProject(f)) return;
+    }
 }
 
 void App::shutdown() {
+    m_icons.clear();
     if (m_shot) SDL_DestroyTexture(m_shot);
     m_shot = nullptr;
 }
@@ -234,9 +257,34 @@ std::string App::title() const {
     return m_project.valid ? "MkQA - " + (m_project.name.empty() ? std::string("MealKitGame") : m_project.name) : "MkQA";
 }
 
-void App::useProject(const std::string& directory) {
-    for (const Project& p : m_projects)
-        if (mkcontract::sameDirectory(p.directory, directory)) m_project = p;
+void App::browse() {
+    SDL_ShowOpenFolderDialog(
+        [](void* user, const char* const* list, int) {
+            App* app = static_cast<App*>(user);
+            std::lock_guard<std::mutex> lock(app->m_dialogMutex);
+            if (list && list[0]) app->m_dialogResult = list[0];
+        },
+        this, window, m_project.valid ? m_project.directory.c_str() : nullptr, false);
+}
+
+void App::takePick(mkkit::ProjectPick pick) {
+    if (pick == mkkit::ProjectPick::Browse) browse();
+    if (pick == mkkit::ProjectPick::Open) useProject(std::string(m_picker.directory()));
+}
+
+bool App::useProject(const std::string& directory) {
+    Project p;
+    if (!readProject(directory, p)) {
+        setStatus(trf("%s has no mealkit.project", directory.c_str()), true);
+        return false;
+    }
+    stopRuns(); // the other project's waiting tests
+    m_scenarioJobs.clear();
+    m_mpJob = 0;
+    m_project = p;
+    mkcontract::readProject(p.directory, m_info);
+    if (m_remember && m_info.valid) mkcontract::addRecentProject(p.directory);
+    m_known = mkcontract::knownProjects(20);
     m_folder = gameFolder(m_project.name);
     m_listKey.clear();
     m_reports.clear();
@@ -246,6 +294,7 @@ void App::useProject(const std::string& directory) {
     m_mp = {};
     m_testSelected.clear();
     refreshScenarios();
+    return true;
 }
 
 void App::refresh() {
@@ -293,6 +342,12 @@ void App::select(int index) {
 void App::setStatus(const std::string& text, bool error) { m_notices.add(text, error); }
 
 void App::frame(double dt) {
+    std::string picked;
+    {
+        std::lock_guard<std::mutex> lock(m_dialogMutex);
+        picked.swap(m_dialogResult);
+    }
+    if (!picked.empty()) useProject(picked);
     m_sinceScan += dt;
     if (m_sinceScan >= kScanSeconds && m_project.valid) {
         refresh();
@@ -304,6 +359,12 @@ void App::frame(double dt) {
     m_listFocused = false;
 
     drawMenu();
+    if (!m_project.valid) {
+        drawStart();
+        drawNotices();
+        return;
+    }
+    drawStatusBar(); // before the dock space: it takes its height off the work area
     const ImGuiID dockspace = ImGui::DockSpaceOverViewport(0, nullptr, ImGuiDockNodeFlags_PassthruCentralNode);
     const bool first = !m_layoutDone;
     if (first || m_layoutReset) layoutDocks(dockspace);
@@ -341,7 +402,8 @@ void App::drawMenu() {
     if (!ImGui::BeginMainMenuBar()) return;
     mkkit::Commands& c = m_shell.commands;
     if (ImGui::BeginMenu(tr("File"))) {
-        c.menuItem("Open Folder");
+        c.menuItem("Open Project Folder...");
+        c.menuItem("Show Report Folder");
         c.menuItem("Refresh");
         ImGui::Separator();
         c.menuItem("Quit");
@@ -364,28 +426,47 @@ void App::drawMenu() {
         c.menuItem("Reset layout");
         ImGui::EndMenu();
     }
-    ImGui::Dummy(ImVec2(ImGui::GetFontSize(), 0.0f));
-    ImGui::SameLine();
-    drawGamePicker();
+    if (m_project.valid) takePick(m_picker.menu(m_info, ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.x));
     drawLanguageButton();
     ImGui::EndMainMenuBar();
 }
 
-void App::drawGamePicker() {
-    ImGui::TextDisabled("%s", tr("Game"));
-    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 16);
-    const std::string current = m_project.valid ? (m_project.name.empty() ? std::string("MealKitGame") : m_project.name) : tr("(no project)");
-    if (ImGui::BeginCombo("##game", current.c_str())) {
-        for (const Project& p : m_projects) {
-            const std::string label = (p.name.empty() ? std::string("MealKitGame") : p.name) + "  " + p.directory;
-            if (ImGui::Selectable(label.c_str(), mkcontract::sameDirectory(p.directory, m_project.directory))) useProject(p.directory);
-        }
-        if (m_projects.empty()) ImGui::TextDisabled("%s", tr("No recent projects. Open a project in the editor first."));
-        ImGui::EndCombo();
+void App::drawStart() {
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(vp->WorkPos);
+    ImGui::SetNextWindowSize(vp->WorkSize);
+    if (ImGui::Begin("##startscreen", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoMove |
+                                                    ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus))
+        takePick(m_picker.startScreen("MkQA", tr("See a game's bug reports, crashes and replays, and run its tests. Open a project to start.")));
+    ImGui::End();
+}
+
+void App::drawStatusBar() {
+    int failed = 0;
+    for (const std::string& f : m_scenarios) {
+        const auto it = m_results.find(f);
+        failed += it != m_results.end() && it->second.state == ScenarioResult::State::Failed ? 1 : 0;
     }
-    if (iconButton(kIconRefresh, tr("Refresh"))) m_shell.commands.run("Refresh");
-    if (iconButton(kIconFolderOpen, tr("Open Folder"))) showFolder();
-    if (!m_folder.empty()) ImGui::SetItemTooltip("%s\n%s", tr("Open Folder"), m_folder.c_str());
+    mkkit::StatusItem tests;
+    if (failed > 0) {
+        tests = {.text = trf("%d test(s) failed", failed), .color = mkkit::danger(), .tooltip = tr("Show the next failed test"), .click = [this] {
+            const auto at = std::find(m_scenarios.begin(), m_scenarios.end(), m_testSelected);
+            const size_t start = at == m_scenarios.end() ? 0 : static_cast<size_t>(at - m_scenarios.begin()) + 1;
+            for (size_t i = 0; i < m_scenarios.size(); ++i) {
+                const std::string& f = m_scenarios[(start + i) % m_scenarios.size()];
+                const auto it = m_results.find(f);
+                if (it == m_results.end() || it->second.state != ScenarioResult::State::Failed) continue;
+                m_testSelected = f;
+                m_selectTests = true;
+                return;
+            }
+        }};
+    }
+    const Report* r = selectedReport();
+    const std::string shownFile = m_testsPage ? (m_testSelected == "mp_test" || m_testSelected.empty() ? std::string() : "tests/" + baseName(m_testSelected) + ".scenario")
+                                              : (r ? r->entry.name : std::string());
+    mkkit::statusBar({std::move(tests), {.text = shownFile}},
+                     {{.text = trf("%d report(s), %d test(s)", static_cast<int>(m_reports.size()), static_cast<int>(m_scenarios.size()))}});
 }
 
 std::string App::panelTitle(const char* glyph, const char* name) const {
@@ -412,6 +493,12 @@ void App::drawReportsPanel() {
         form::chip(tr("Crashes"), &m_showCrash);
         ImGui::SameLine();
         form::chip(tr("Replays"), &m_showReplay);
+        const float button = ImGui::GetFrameHeight(), gap = ImGui::GetStyle().ItemSpacing.x;
+        ImGui::SameLine(std::max(ImGui::GetCursorPosX(), ImGui::GetWindowContentRegionMax().x - button * 2.0f - gap));
+        if (iconButton(kIconRefresh, tr("Refresh"))) m_shell.commands.run("Refresh");
+        ImGui::SameLine();
+        if (iconButton(kIconFolderOpen, tr("Show Report Folder"))) showFolder();
+        if (!m_folder.empty()) ImGui::SetItemTooltip("%s\n%s", tr("Show Report Folder"), m_folder.c_str());
         const int count = static_cast<int>(std::count_if(m_reports.begin(), m_reports.end(), [this](const Report& r) { return shown(r); }));
         mkkit::searchField("##search", tr("Search note, scene, version"), m_search, sizeof(m_search),
                            {.shown = count, .total = static_cast<int>(m_reports.size()), .focus = std::exchange(m_focusSearch, false)});
@@ -454,8 +541,6 @@ void App::drawNotices() {
     m_notices.drawToast(ImVec2(vp->WorkPos.x + vp->WorkSize.x - gap, vp->WorkPos.y + vp->WorkSize.y - gap), iconFont, progress);
 }
 
-void App::emptyList(const char* sentence) { mkkit::emptyState(sentence); }
-
 void App::drawLanguageButton() {
     const mkkit::LanguagePick pick = mkkit::languageButton(iconFont, tr("Language"));
     if (pick == mkkit::LanguagePick::None) return;
@@ -465,37 +550,38 @@ void App::drawLanguageButton() {
 
 
 void App::drawList() {
-    if (!m_project.valid) {
-        emptyList(tr("Pick a game. MkQA lists the projects you opened in the editor."));
-        return;
-    }
     if (m_reports.empty()) {
-        emptyList(tr("No reports yet. Press F9 in the game to save a bug report; crashes and finished matches show up here too."));
+        mkkit::emptyState(tr("No reports yet. Press F9 in the game to save a bug report; crashes and finished matches show up here too."));
         return;
     }
     if (std::none_of(m_reports.begin(), m_reports.end(), [this](const Report& r) { return shown(r); })) {
         mkkit::noMatches();
         return;
     }
-    if (!ImGui::BeginTable("##reports", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_BordersInnerH)) return;
-    ImGui::TableSetupScrollFreeze(0, 1);
-    ImGui::TableSetupColumn(tr("When"), ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 8.5f);
-    ImGui::TableSetupColumn(tr("Kind"), ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 5.5f);
-    ImGui::TableSetupColumn(tr("Note"), ImGuiTableColumnFlags_WidthStretch);
-    ImGui::TableHeadersRow();
+    ImGui::BeginChild("##reports");
     for (size_t i = 0; i < m_reports.size(); ++i) {
         const Report& r = m_reports[i];
         const Kind kind = r.entry.kind;
         if (!shown(r)) continue;
-        ImGui::TableNextRow();
-        ImGui::TableNextColumn();
-        ImGui::PushID(static_cast<int>(i));
         const std::string when = r.entry.stamp.empty() ? r.entry.name : r.entry.stamp;
-        if (ImGui::Selectable(when.c_str(), m_selected == static_cast<int>(i), ImGuiSelectableFlags_SpanAllColumns))
-            select(static_cast<int>(i));
+        const std::string note = r.value("note");
+        std::string detail = when;
+        if (r.error.empty() && kind == Kind::Replay)
+            detail = trf("%s, %u player(s), %u s", when.c_str(), r.recording.players, r.recording.ticks / std::max(1u, m_project.tickRate));
+        else if (r.error.empty() && !r.value("tick").empty()) detail = trf("%s, tick %s", when.c_str(), r.value("tick").c_str());
+        ImGui::PushID(static_cast<int>(i));
+        const mkkit::ListRowResult row = mkkit::listRow({.id = "report",
+                                                         .name = note.empty() ? std::string(kindLabel(kind)) : note,
+                                                         .detail = detail,
+                                                         .state = r.error.empty() ? std::string() : std::string(tr("can't be read")),
+                                                         .stateColor = mkkit::danger(),
+                                                         .picture = [this, kind](ImDrawList& draw, ImVec2 min, float size) { kindPicture(draw, min, size, kind, iconFont); },
+                                                         .selected = m_selected == static_cast<int>(i),
+                                                         .tooltip = r.error.empty() ? nullptr : r.error.c_str()});
+        if (row.clicked) select(static_cast<int>(i));
         m_listFocused = m_listFocused || ImGui::IsItemFocused();
-        if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) openInEditor(r);
-        if (ImGui::BeginPopupContextItem()) {
+        if (row.opened) openInEditor(r);
+        if (ImGui::BeginPopupContextItem("##reportmenu")) {
             select(static_cast<int>(i)); // the commands act on the selected report
             mkkit::Commands& c = m_shell.commands;
             c.menuItem("Open in Editor", false, kIconLaunch);
@@ -507,16 +593,8 @@ void App::drawList() {
             ImGui::EndPopup();
         }
         ImGui::PopID();
-        ImGui::TableNextColumn();
-        ImGui::TextColored(kindColor(kind), "%s", kindLabel(kind));
-        ImGui::TableNextColumn();
-        if (!r.error.empty()) ImGui::TextColored(mkkit::danger(), "%s", r.error.c_str());
-        else if (kind == Kind::Replay)
-            ImGui::TextDisabled("%s", trf("%u player(s), %u s", r.recording.players, r.recording.ticks / std::max(1u, m_project.tickRate)).c_str());
-        else if (!r.value("note").empty()) ImGui::TextUnformatted(r.value("note").c_str());
-        else ImGui::TextDisabled("%s", trf("tick %s", r.value("tick").c_str()).c_str());
     }
-    ImGui::EndTable();
+    ImGui::EndChild();
 }
 
 void App::drawDetail() {
@@ -747,10 +825,6 @@ void App::saveAsScenario(const Report& report) {
 }
 
 void App::drawTests() {
-    if (!m_project.valid) {
-        emptyList(tr("Pick a game. MkQA lists the projects you opened in the editor."));
-        return;
-    }
     ImGui::BeginDisabled(m_scenarios.empty());
     if (mkkit::actionButton(kIconPlay, tr("Run All"), {.primary = true, .iconFont = iconFont})) runAll();
     ImGui::EndDisabled();
@@ -774,19 +848,17 @@ void App::drawTests() {
         ImGui::BeginChild("##noscenarios", ImVec2(0, ImGui::GetContentRegionAvail().y - ImGui::GetFrameHeightWithSpacing() * 4.0f));
         mkkit::emptyState(tr("No scenario tests in tests/. Save one from a report ([Save as Scenario]) or from editor play."));
         ImGui::EndChild();
-    } else if (ImGui::BeginTable("##scenarios", 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_BordersInnerH,
-                               ImVec2(0, ImGui::GetContentRegionAvail().y - ImGui::GetFrameHeightWithSpacing() * 4.0f))) {
-        ImGui::TableSetupScrollFreeze(0, 1);
-        ImGui::TableSetupColumn(tr("Scenario"), ImGuiTableColumnFlags_WidthStretch);
-        ImGui::TableSetupColumn(tr("Result"), ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 7.0f);
-        ImGui::TableHeadersRow();
+    } else {
+        ImGui::BeginChild("##scenarios", ImVec2(0, ImGui::GetContentRegionAvail().y - ImGui::GetFrameHeightWithSpacing() * 4.0f));
         for (const std::string& f : m_scenarios) {
-            ImGui::TableNextRow();
-            ImGui::TableNextColumn();
+            const auto it = m_results.find(f);
+            const ScenarioResult::State state = it == m_results.end() ? ScenarioResult::State::NotRun : it->second.state;
             ImGui::PushID(f.c_str());
-            if (ImGui::Selectable(baseName(f).c_str(), m_testSelected == f, ImGuiSelectableFlags_SpanAllColumns)) m_testSelected = f;
-            if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) runScenario(f, false);
-            if (ImGui::BeginPopupContextItem()) {
+            const mkkit::ListRowResult row = mkkit::listRow({.id = "scenario", .name = baseName(f), .detail = {}, .state = stateLabel(state), .stateColor = stateColor(state),
+                                                             .picture = {}, .selected = m_testSelected == f});
+            if (row.clicked) m_testSelected = f;
+            if (row.opened) runScenario(f, false);
+            if (ImGui::BeginPopupContextItem("##scenariomenu")) {
                 m_testSelected = f; // the commands act on the selected scenario
                 mkkit::Commands& c = m_shell.commands;
                 c.menuItem("Run", false, kIconPlay);
@@ -795,12 +867,8 @@ void App::drawTests() {
                 ImGui::EndPopup();
             }
             ImGui::PopID();
-            ImGui::TableNextColumn();
-            const auto it = m_results.find(f);
-            const ScenarioResult::State state = it == m_results.end() ? ScenarioResult::State::NotRun : it->second.state;
-            ImGui::TextColored(stateColor(state), "%s", stateLabel(state));
         }
-        ImGui::EndTable();
+        ImGui::EndChild();
     }
 
     form::section(tr("Multiplayer test (mp_test)"));

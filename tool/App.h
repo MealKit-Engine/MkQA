@@ -5,11 +5,14 @@
 #include "mkqa/Reports.h"
 #include "mkqa/Tests.h"
 
+#include <mkkit/ProjectIcons.h>
+#include <mkkit/Projects.h>
 #include <mkkit/Shell.h>
 #include <mkkit/Status.h>
 
 #include <map>
 #include <filesystem>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -53,18 +56,20 @@ private:
     std::string panelTitle(const char* glyph, const char* name) const;
     // Language icon at the right end of the menu bar: the languages by their own names (engine docs/TOOL_DESIGN.md section 4 "Language")
     void drawLanguageButton();
-    void useProject(const std::string& directory);
+    bool useProject(const std::string& directory);
+    void browse();                          // the folder dialog
+    void takePick(mkkit::ProjectPick pick); // from the start screen or the project menu
+    void drawStart();
+    void drawStatusBar();
     void refresh();
     void select(int index);
     void drawMenu();
     void layoutDocks(unsigned dockspace);
-    void drawGamePicker();
     void drawReportsPanel();
     void drawTestsPanel();
     void drawDetailPanel();
     void drawNotices();
     bool shown(const Report& report) const; // passes the kind chips and the search field
-    void emptyList(const char* sentence);
     void drawList();
     void drawDetail();
     void drawDeletePopup();
@@ -80,8 +85,14 @@ private:
     bool needBuild(const std::string& exe); // exe "" → status message, true
     void setStatus(const std::string& text, bool error);
 
-    std::vector<Project> m_projects; // the current one first, then recent projects
     Project m_project;
+    mkcontract::ProjectInfo m_info; // the same project for the picker (its icon and name)
+    std::vector<mkcontract::ProjectInfo> m_known; // the suite's projects, for the command palette
+    mkkit::ProjectPicker m_picker;
+    mkkit::ProjectIcons m_icons;
+    bool m_remember = false; // opened projects join the suite's recent list (not in a --frames run)
+    std::mutex m_dialogMutex; // the folder dialog answers on any thread
+    std::string m_dialogResult;
     std::string m_folder; // game folder of m_project
     std::vector<Report> m_reports;
     std::string m_listKey; // file names + sizes at the last refresh (rescanned when it changes)
