@@ -31,7 +31,6 @@ namespace {
 
 constexpr double kScanSeconds = 2.0; // new reports appear while the game runs
 // Glyphs from engine docs/TOOL_DESIGN.md section 2 (Fluent UI System Icons, names in comments)
-constexpr const char* kIconRefresh = "\xEF\x84\xBD";    // arrow_clockwise
 constexpr const char* kIconFolderOpen = "\xEF\x90\xAE"; // folder_open show in Explorer
 constexpr const char* kIconLaunch = "\xEF\x96\x82";     // open open in its program
 constexpr const char* kIconCopy = "\xEF\x8C\xAB";       // copy
@@ -104,8 +103,8 @@ std::string baseName(const std::string& path) { return mkcontract::utf8Of(mkcont
 
 } // namespace
 
-bool App::iconButton(const char* glyph, const char* name) {
-    const bool clicked = mkkit::iconButton(glyph, name, {.iconFont = iconFont});
+bool App::iconButton(const char* glyph, const char* name, const char* about) {
+    const bool clicked = mkkit::iconButton(glyph, name, {.iconFont = iconFont, .detail = about});
     // Every icon action has a second way in: a right-click item with its name (TOOL_DESIGN section 1)
     bool picked = false;
     if (ImGui::BeginPopupContextItem()) {
@@ -512,12 +511,9 @@ void App::drawReportsPanel() {
             form::chip(tr("Group crashes"), &m_groupCrashes);
             ImGui::SetItemTooltip("%s", tr("Shows a crash that came several times once, as its newest report"));
         }
-        const float button = ImGui::GetFrameHeight(), gap = ImGui::GetStyle().ItemSpacing.x;
-        ImGui::SameLine(std::max(ImGui::GetCursorPosX(), ImGui::GetWindowContentRegionMax().x - button * 2.0f - gap));
-        if (iconButton(kIconRefresh, tr("Refresh"))) m_shell.commands.run("Refresh");
-        ImGui::SameLine();
-        if (iconButton(kIconFolderOpen, tr("Show Report Folder"))) showFolder();
-        if (!m_folder.empty()) ImGui::SetItemTooltip("%s\n%s", tr("Show Report Folder"), m_folder.c_str());
+        // No refresh button: the list follows the folder by itself (F5 looks again at once)
+        ImGui::SameLine(std::max(ImGui::GetCursorPosX(), ImGui::GetWindowContentRegionMax().x - ImGui::GetFrameHeight()));
+        if (iconButton(kIconFolderOpen, tr("Show Report Folder"), m_folder.empty() ? nullptr : m_folder.c_str())) showFolder();
         const int count = static_cast<int>(std::count_if(m_reports.begin(), m_reports.end(), [this](const Report& r) { return shown(r); }));
         mkkit::searchField("##search", tr("Search note, scene, version"), m_search, sizeof(m_search),
                            {.shown = count, .total = static_cast<int>(m_reports.size()), .focus = std::exchange(m_focusSearch, false)});
@@ -639,11 +635,9 @@ void App::drawDetail() {
 
     const bool playable = r.recording.valid;
     ImGui::BeginDisabled(!playable);
-    if (iconButton(kIconLaunch, tr("Open in Editor"))) openInEditor(r);
+    if (iconButton(kIconLaunch, tr("Open in Editor"), playable ? tr("Plays the recording in the editor and pauses where the report was made")
+                                                               : tr("This report has no input recording (made outside a match)"))) openInEditor(r);
     ImGui::EndDisabled();
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-        ImGui::SetTooltip("%s", playable ? tr("Plays the recording in the editor and pauses where the report was made")
-                                         : tr("This report has no input recording (made outside a match)"));
     ImGui::SameLine();
     ImGui::BeginDisabled(!playable);
     if (mkkit::actionButton(kIconSave, tr("Save as Scenario"), {.primary = true, .iconFont = iconFont})) saveAsScenario(r);
@@ -651,11 +645,11 @@ void App::drawDetail() {
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
         ImGui::SetTooltip("%s", tr("Turns the recording into a scenario test in the project's tests/ folder, with every state value at the report's tick as checks. Keep the checks that show the bug."));
     ImGui::SameLine();
-    if (mkkit::actionButton(kIconCopy, tr("Copy Info"), {.iconFont = iconFont})) copyInfo(r);
+    if (iconButton(kIconCopy, tr("Copy Info"), tr("The report as text, for an issue tracker"))) copyInfo(r);
     ImGui::SameLine();
-    if (mkkit::actionButton(kIconFolderOpen, tr("Show File"), {.iconFont = iconFont})) SDL_OpenURL(("file:///" + folderOf(r.entry.path)).c_str());
+    if (iconButton(kIconFolderOpen, tr("Show File"), tr("Opens the folder that holds the file"))) SDL_OpenURL(("file:///" + folderOf(r.entry.path)).c_str());
     ImGui::SameLine();
-    if (mkkit::actionButton(kIconDelete, tr("Delete"), {.iconFont = iconFont})) m_confirmDelete = true;
+    if (iconButton(kIconDelete, tr("Delete"), tr("Asks first"))) m_confirmDelete = true;
 
     if (!r.error.empty()) {
         ImGui::TextColored(mkkit::danger(), "%s", trf("Cannot read: %s", r.error.c_str()).c_str());
@@ -916,14 +910,16 @@ void App::drawTests() {
     }
 
     form::section(tr("Multiplayer test (mp_test)"));
+    // One row where it fits, else the parts go on in the next line
+    const float inner = ImGui::GetStyle().ItemInnerSpacing.x;
     ImGui::SetNextItemWidth(ImGui::GetFontSize() * 6);
     ImGui::InputInt(tr("clients"), &m_mpClients);
     m_mpClients = std::clamp(m_mpClients, 1, 7);
-    ImGui::SameLine();
+    form::sameLineIfFits(ImGui::GetFontSize() * 7 + inner + ImGui::CalcTextSize(tr("ticks")).x);
     ImGui::SetNextItemWidth(ImGui::GetFontSize() * 7);
     ImGui::InputInt(tr("ticks"), &m_mpTicks, 300);
     m_mpTicks = std::clamp(m_mpTicks, 60, 100000);
-    ImGui::SameLine();
+    form::sameLineIfFits(ImGui::GetFontSize() * 3 + ImGui::CalcTextSize(tr("Run mp_test")).x + ImGui::GetStyle().FramePadding.x * 2.0f);
     ImGui::BeginDisabled(m_mpJob != 0);
     if (mkkit::actionButton(kIconPlay, tr("Run mp_test"), {.iconFont = iconFont})) runMpTest();
     ImGui::EndDisabled();
@@ -962,12 +958,10 @@ void App::drawTestDetail() {
     ImGui::BeginDisabled(r.state == ScenarioResult::State::Running);
     if (mkkit::actionButton(kIconPlay, tr("Run"), {.iconFont = iconFont})) runScenario(f, false);
     ImGui::SameLine();
-    if (mkkit::actionButton(kIconAccept, tr("Update Expected"), {.iconFont = iconFont})) runScenario(f, true);
+    if (iconButton(kIconAccept, tr("Update Expected"), tr("Rewrites the == values in the file with the current results (when the rules changed on purpose)"))) runScenario(f, true);
     ImGui::EndDisabled();
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-        ImGui::SetTooltip("%s", tr("Rewrites the == values in the file with the current results (when the rules changed on purpose)"));
     ImGui::SameLine();
-    if (mkkit::actionButton(kIconFolderOpen, tr("Show File"), {.iconFont = iconFont})) SDL_OpenURL(("file:///" + folderOf(f)).c_str());
+    if (iconButton(kIconFolderOpen, tr("Show File"), tr("Opens the folder that holds the file"))) SDL_OpenURL(("file:///" + folderOf(f)).c_str());
     for (const std::string& line : r.failures) ImGui::TextColored(mkkit::danger(), "%s", line.c_str());
     if (!ImGui::BeginTabBar("##testtabs")) return;
     if (ImGui::BeginTabItem(tr("File"))) {

@@ -51,7 +51,7 @@ private:
     bool m_listFocused = false; // Enter and Delete act on the focused report list
 
     // Flat square icon button with its name in the tooltip (engine docs/TOOL_DESIGN.md section 1); the name as the label without the icon font
-    bool iconButton(const char* glyph, const char* name);
+    bool iconButton(const char* glyph, const char* name, const char* about = nullptr); // about: what it does, or why it is off
     // Panel tab title "glyph  Name###Name" (engine docs/TOOL_DESIGN.md section 1 "Panel tabs")
     std::string panelTitle(const char* glyph, const char* name) const;
     // Language icon at the right end of the menu bar: the languages by their own names (engine docs/TOOL_DESIGN.md section 4 "Language")
