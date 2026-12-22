@@ -4,6 +4,7 @@
 #include <mkcontract/Text.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -160,6 +161,48 @@ MpTestResult parseMpTestOutput(const std::string& output, int exitCode) {
     r.passed = exitCode == 0 && startsWith(r.line, "PASS:");
     if (r.line.empty()) r.line = "FAIL: no result line (exit code " + std::to_string(exitCode) + ")";
     return r;
+}
+
+namespace {
+
+// XML text: the five entities, and control characters XML 1.0 doesn't allow left out
+std::string xml(const std::string& s) {
+    std::string out;
+    for (const char c : s) {
+        if (c == '&') out += "&amp;";
+        else if (c == '<') out += "&lt;";
+        else if (c == '>') out += "&gt;";
+        else if (c == '"') out += "&quot;";
+        else if (static_cast<unsigned char>(c) >= 32 || c == '\n' || c == '\t') out += c;
+    }
+    return out;
+}
+
+std::string secondsText(double seconds) {
+    char s[32];
+    std::snprintf(s, sizeof(s), "%.3f", seconds);
+    return s;
+}
+
+} // namespace
+
+std::string junitXml(const std::string& suite, const std::vector<TestCase>& cases) {
+    size_t failed = 0;
+    double seconds = 0.0;
+    for (const TestCase& c : cases) failed += !c.passed, seconds += c.seconds;
+    std::string out = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites>\n  <testsuite name=\"" + xml(suite) + "\" tests=\"" + std::to_string(cases.size()) +
+                      "\" failures=\"" + std::to_string(failed) + "\" time=\"" + secondsText(seconds) + "\">\n";
+    for (const TestCase& c : cases) {
+        out += "    <testcase classname=\"" + xml(suite) + "\" name=\"" + xml(c.name) + "\" time=\"" + secondsText(c.seconds) + "\"";
+        if (c.passed) {
+            out += "/>\n";
+            continue;
+        }
+        out += ">\n      <failure message=\"" + xml(c.message.substr(0, c.message.find('\n'))) + "\">" + xml(c.message) + "</failure>\n";
+        if (!c.output.empty()) out += "      <system-out>" + xml(c.output) + "</system-out>\n";
+        out += "    </testcase>\n";
+    }
+    return out + "  </testsuite>\n</testsuites>\n";
 }
 
 std::vector<std::string> mpTestArgs(const Project& project, uint32_t clients, uint32_t ticks) {

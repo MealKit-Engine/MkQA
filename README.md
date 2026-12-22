@@ -21,7 +21,8 @@ The game writes these files into its per-game user folder (`%LOCALAPPDATA%\<proj
 - **Project**: the one from `--project`; without it, a start screen with the suite's recent projects (the shared MealKit user folder, read with [mkcontract](https://github.com/MealKit-Engine/MealKit-Contract)) and [Open folder...]. The project menu at the right of the menu bar switches projects and opens this one in the editor or another tool. A project opened here joins the recent list.
 - **Status bar**: failed tests, the selected file, and how many reports and tests there are.
 - **List**: newest first, with filters for kind and a search over note, scene and versions. New reports appear while the game runs.
-- **Detail**: note, `info.txt` values, recording length and seed, screenshot, crash text, log with a line filter.
+- **The same crash** is one row with its count, shown as its newest report (**Group crashes**; a search looks at every report). On Windows the place comes from `crash.dmp`: the program and the offset in it, compared within one build. An abort, or a system without dumps, is compared by the log's last error line just before the crash. A crash inside a Windows library or a bare signal says too little and is never grouped.
+- **Detail**: the crash's reason and the other times it came, note, `info.txt` values, recording length and seed, screenshot, crash text, log with a line filter.
 - **Buttons**:
   - **Open in Editor**: runs `<engine>\build\<os>\Editor\bin\MealKitEditor.exe --project <project> --replay <file>`. Double-clicking a list row does the same.
   - **Copy Info**: copies the report info as text for an issue tracker.
@@ -39,7 +40,7 @@ build.bat install    :: also copy to %LOCALAPPDATA%\MealKit\tools\qa (the editor
 
 Other systems: `cmake -S . -B build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build/linux && ctest --test-dir build/linux` (`build/<os>`: `linux`, `macos`).
 
-Command line: `MkQA [--project <folder>] [--select <report name>] [--tests] [--lang ko|en]`. Without a window: `--list` prints the reports, `--run-tests [--mp-test]` runs the scenarios (and mp_test) and exits with 1 on a failure, `--make-scenario <report name>` does Save as Scenario.
+Command line: `MkQA [--project <folder>] [--select <report name>] [--tests] [--lang ko|en]`. Without a window: `--list` prints the reports (with each crash's reason and how often it came), `--run-tests [--mp-test] [--junit <file.xml>]` runs the scenarios (and mp_test), exits with 1 on a failure and can write the results as JUnit XML for a CI service, `--make-scenario <report name>` does Save as Scenario.
 
 ## Working on it
 

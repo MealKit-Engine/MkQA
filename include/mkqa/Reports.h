@@ -57,12 +57,27 @@ struct Report {
     uint64_t dumpBytes = 0;
     Recording recording;                  // replay.rec, or the .rec file itself
     std::string error;                    // why it couldn't be read (the rest stays empty)
+    std::string crashSite; // a crash's reason and place: "c0000005 at Game.exe+0x1a2b", "signal 6: Assertion failed: ...", "signal 11"
+    std::string crashKey;  // equal for reports of the same crash; "" when the report doesn't say enough to compare it
 
     std::string value(const std::string& key) const; // info value, "" if absent
     // Text for pasting into an issue tracker: file, header, info lines, crash.txt
     std::string summaryText() const;
 };
 bool loadReport(const Entry& entry, Report& out);
+
+// Where a minidump's exception is, from its exception and module streams. The offset in the module stays the same from run to run
+// (the address doesn't: Windows loads a program elsewhere each time), and stamp tells builds apart
+struct DumpSite {
+    std::string module; // path as in the dump, "" when no module holds the address
+    uint64_t offset = 0;
+    uint32_t stamp = 0; // the module's link time or hash
+    uint32_t code = 0;  // exception code
+};
+bool readDumpSite(const std::vector<uint8_t>& dump, DumpSite& out);
+
+// The reports of the same crash as reports[index], itself included, in list order (newest first)
+std::vector<size_t> sameCrash(const std::vector<Report>& reports, size_t index);
 
 // mealkit.project of a project folder
 struct Project {

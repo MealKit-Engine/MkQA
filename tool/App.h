@@ -97,10 +97,12 @@ private:
     std::vector<Report> m_reports;
     std::string m_listKey; // file names + sizes at the last refresh (rescanned when it changes)
     double m_sinceScan = 0.0;
+    std::vector<std::vector<size_t>> m_same; // per report: the reports of the same crash, newest first (Reports.h sameCrash)
     int m_selected = -1;
     std::string m_selectName;
 
     bool m_showBug = true, m_showCrash = true, m_showReplay = true;
+    bool m_groupCrashes = true; // a crash that came several times is one row, its newest report
     char m_search[128] = {};
     char m_logFilter[128] = {};
 

@@ -209,6 +209,84 @@ void testReports(const fs::path& root) {
     CHECK(list.size() == 4 && !removeEntry(list[2], error));
 }
 
+// A minidump as MiniDumpWriteDump lays it out: an exception stream and two modules
+std::vector<uint8_t> dump(uint32_t code, uint64_t address, uint64_t base, uint32_t stamp) {
+    std::vector<uint8_t> out = {'M', 'D', 'M', 'P'};
+    put(out, 0xA793, 4);
+    put(out, 2, 4);  // streams
+    put(out, 32, 4); // directory
+    put(out, 0, 8), put(out, 0, 8);
+    const uint32_t exception = 32 + 24, modules = exception + 168, names = modules + 4 + 2 * 108;
+    put(out, 6, 4), put(out, 168, 4), put(out, exception, 4);
+    put(out, 4, 4), put(out, 4 + 2 * 108, 4), put(out, modules, 4);
+    put(out, 77, 4), put(out, 0, 4); // thread, alignment
+    put(out, code, 4), put(out, 0, 4), put(out, 0, 8), put(out, address, 8);
+    out.resize(modules, 0);
+    put(out, 2, 4);
+    const std::string paths[2] = {"C:\\Games\\Game.exe", "C:\\Windows\\System32\\ucrtbase.dll"};
+    uint32_t name = names;
+    for (int i = 0; i < 2; ++i) {
+        put(out, i ? 0x7FF900000000ull : base, 8), put(out, 0x100000, 4), put(out, 0, 4), put(out, stamp, 4), put(out, name, 4);
+        out.resize(out.size() + 108 - 24, 0);
+        name += 4 + static_cast<uint32_t>(paths[i].size()) * 2 + 2;
+    }
+    for (const std::string& path : paths) {
+        put(out, path.size() * 2, 4);
+        for (const char c : path) put(out, static_cast<uint8_t>(c), 2);
+        put(out, 0, 2);
+    }
+    return out;
+}
+
+void testCrashes(const fs::path& root) {
+    const auto load = [&](const char* name, const std::string& crash, const std::string& log, const std::vector<uint8_t>& dmp) {
+        std::vector<std::pair<std::string, std::vector<uint8_t>>> files = {{"info.txt", bytes("# MealKit crash report\n")}, {"crash.txt", bytes(crash)}, {"log.txt", bytes(log)}};
+        if (!dmp.empty()) files.push_back({"crash.dmp", dmp});
+        const fs::path path = root / "crashes" / name;
+        write(path, zip(files));
+        Entry e;
+        e.kind = Kind::Crash;
+        e.path = str(path);
+        Report r;
+        CHECK(loadReport(e, r));
+        return r;
+    };
+    const std::string access = "exception = c0000005\naddress = 0\n", abort = "exception = e0000ab0 (abort)\naddress = 0\n";
+    std::vector<Report> all;
+    // The program is loaded elsewhere each run: the same place in it is the same crash
+    all.push_back(load("a.zip", access, "", dump(0xC0000005u, 0x7FF600001A2Bull, 0x7FF600000000ull, 5)));
+    all.push_back(load("b.zip", access, "", dump(0xC0000005u, 0x7FF700001A2Bull, 0x7FF700000000ull, 5)));
+    all.push_back(load("c.zip", access, "", dump(0xC0000005u, 0x7FF700001A2Cull, 0x7FF700000000ull, 5))); // another place
+    all.push_back(load("d.zip", access, "", dump(0xC0000005u, 0x7FF700001A2Bull, 0x7FF700000000ull, 6))); // another build
+    CHECK(all[0].crashSite == "c0000005 at Game.exe+0x1a2b");
+    CHECK(sameCrash(all, 0) == std::vector<size_t>({0, 1}) && sameCrash(all, 1) == std::vector<size_t>({0, 1}));
+    CHECK(sameCrash(all, 2).size() == 1 && sameCrash(all, 3).size() == 1);
+    // Inside a Windows library: named, not compared. No module at the address: the reason alone
+    all = {load("e.zip", access, "", dump(0xC0000005u, 0x7FF900000010ull, 0x7FF700000000ull, 5)), load("f.zip", access, "", dump(0xC0000005u, 0x7FF900000010ull, 0x7FF700000000ull, 5)),
+           load("g.zip", access, "", dump(0xC0000005u, 0, 0x7FF700000000ull, 5)), load("h.zip", access, "", {'M', 'D', 'M', 'P'})};
+    CHECK(all[0].crashSite == "c0000005 at ucrtbase.dll+0x10" && sameCrash(all, 0).size() == 1);
+    CHECK(all[2].crashSite == "c0000005" && all[2].crashKey.empty() && all[3].crashSite == "c0000005");
+    // An abort, or a system without dumps: what the log said last
+    const std::string assertion = "[   1.000][INFO ] start\n[  12.345][ERROR] Assertion failed: p (Level.cpp:42)\n";
+    all = {load("i.zip", abort, assertion, dump(0xE0000AB0u, 0x7FF900000010ull, 0x7FF700000000ull, 5)), load("j.zip", abort, "[  99.000][ERROR] Assertion failed: p (Level.cpp:42)\n", {}),
+           load("k.zip", abort, "[   2.000][ERROR] Assertion failed: p (Level.cpp:43)\n", {}), load("l.zip", "signal = 11\n", "[   2.000][ERROR] no row 17\n", {}),
+           load("m.zip", "signal = 11\n", "[   3.000][ERROR] no row 4\n", {}), load("n.zip", "signal = 11\n", "", {}), load("o.zip", "signal = 11\n", "", {}),
+           load("p.zip", "signal = 11\n", "[   2.000][ERROR] no row 17\na\nb\nc\nd\ne\n", {})};
+    CHECK(all[0].crashSite == "e0000ab0 (abort): Assertion failed: p (Level.cpp:42)");
+    CHECK(sameCrash(all, 0) == std::vector<size_t>({0, 1}) && sameCrash(all, 2).size() == 1);
+    CHECK(sameCrash(all, 3) == std::vector<size_t>({3, 4}) && all[3].crashSite == "signal 11: no row 17");
+    CHECK(sameCrash(all, 5).size() == 1 && all[5].crashSite == "signal 11"); // a bare signal says too little
+    CHECK(all[7].crashKey.empty());                                          // an error long before the crash isn't its reason
+}
+
+void testJunit() {
+    const std::string x = junitXml("My \"Game\"", {{"jump", true, 0.5, {}, "x"}, {"fall", false, 0.25, "3: hp < 0 & dead\nsecond", "out\x01put"}});
+    CHECK(x.find("<testsuite name=\"My &quot;Game&quot;\" tests=\"2\" failures=\"1\" time=\"0.750\">") != std::string::npos);
+    CHECK(x.find("name=\"jump\" time=\"0.500\"/>") != std::string::npos);
+    CHECK(x.find("<failure message=\"3: hp &lt; 0 &amp; dead\">3: hp &lt; 0 &amp; dead\nsecond</failure>") != std::string::npos);
+    CHECK(x.find("<system-out>output</system-out>") != std::string::npos);
+}
+
 void testProject(const fs::path& root) {
     const fs::path p = root / "proj";
     write(p / "mealkit.project", bytes("# x\n@format project 1\nname mygame\nengine " + str(root / "engine") + "\ntickRate 60\n"));
@@ -334,6 +412,8 @@ int main() {
     testRecording();
     testZip(root);
     testReports(root);
+    testCrashes(root);
+    testJunit();
     testProject(root);
     testTests(root);
     testTranslations();

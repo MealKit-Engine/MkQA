@@ -6,6 +6,7 @@
 #include <mkcontract/Text.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -102,6 +103,55 @@ void addFolder(std::vector<std::pair<Entry, uint32_t>>& out, const std::string& 
 }
 
 std::string text(const std::vector<uint8_t>& data) { return std::string(data.begin(), data.end()); }
+
+std::string hexText(uint64_t v) {
+    char s[24];
+    std::snprintf(s, sizeof(s), "%llx", static_cast<unsigned long long>(v));
+    return s;
+}
+
+// The log's last error, when it is among the last lines: what an assertion or a check said before the crash. "" otherwise
+std::string lastError(const std::string& log) {
+    const std::vector<std::string> lines = mkcontract::splitLines(log);
+    int seen = 0;
+    for (size_t i = lines.size(); i-- > 0 && seen < 5;) {
+        if (mkcontract::trim(lines[i]).empty()) continue;
+        ++seen;
+        const size_t at = lines[i].find("][ERROR] "); // engine core/Log.cpp "[seconds][LEVEL] message"
+        if (at != std::string::npos) return mkcontract::trim(lines[i].substr(at + 9));
+    }
+    return {};
+}
+
+void findCrashSite(Report& r, const std::vector<uint8_t>& dump) {
+    std::string reason, code;
+    for (const std::string& line : mkcontract::splitLines(r.crash)) {
+        const size_t eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        const std::string key = mkcontract::trim(line.substr(0, eq)), value = mkcontract::trim(line.substr(eq + 1));
+        if (key == "exception") reason = value, code = value;
+        if (key == "signal") reason = "signal " + value;
+    }
+    DumpSite site;
+    const bool abort = reason.find("(abort)") != std::string::npos; // raised by the engine's handler: the address is always Windows' RaiseException
+    if (!abort && readDumpSite(dump, site) && !site.module.empty()) {
+        std::string path = site.module;
+        for (char& c : path)
+            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        const std::string place = site.module.substr(site.module.find_last_of("\\/") + 1) + "+0x" + hexText(site.offset);
+        r.crashSite = hexText(site.code) + " at " + place;
+        // Inside a Windows library (memcpy, heap checks) the place says nothing about who called it
+        if (path.find("\\windows\\") == std::string::npos) r.crashKey = r.crashSite + " " + hexText(site.stamp);
+        return;
+    }
+    const std::string error = lastError(r.log);
+    r.crashSite = error.empty() ? reason : reason + ": " + error;
+    if (error.empty()) return;
+    r.crashKey = reason + ": ";
+    const bool exact = error.rfind("Assertion failed", 0) == 0; // names its line; other messages carry ids and counts
+    for (const char c : error)
+        if (exact || !isDigit(c)) r.crashKey += c;
+}
 
 } // namespace
 
@@ -260,6 +310,7 @@ bool loadReport(const Entry& entry, Report& out) {
         return out.recording.valid;
     }
     std::vector<ZipEntry> files;
+    std::vector<uint8_t> dump;
     if (!readZip(entry.path, files, out.error)) return false;
     for (ZipEntry& f : files) {
         if (f.name == "info.txt") {
@@ -283,11 +334,51 @@ bool loadReport(const Entry& entry, Report& out) {
         } else if (f.name == "crash.dmp") {
             out.hasDump = true;
             out.dumpBytes = f.data.size();
+            dump = std::move(f.data);
         } else if (f.name == "replay.rec") {
             out.recording = readRecording(f.data);
         }
     }
+    if (entry.kind == Kind::Crash) findCrashSite(out, dump);
     return true;
+}
+
+// Minidump layout: minidumpapiset.h MINIDUMP_HEADER, _DIRECTORY, _EXCEPTION_STREAM, _MODULE (108 bytes), _STRING
+bool readDumpSite(const std::vector<uint8_t>& dump, DumpSite& out) {
+    out = DumpSite{};
+    const auto at = [&](uint64_t p, int bytes) { return p + static_cast<uint64_t>(bytes) <= dump.size() ? get(&dump[static_cast<size_t>(p)], bytes) : 0; };
+    if (dump.size() < 32 || at(0, 4) != 0x504D444Du) return false; // "MDMP"
+    uint64_t exception = 0, modules = 0;
+    const uint64_t streams = std::min<uint64_t>(at(8, 4), 1000), directory = at(12, 4);
+    for (uint64_t i = 0; i < streams; ++i) {
+        const uint64_t type = at(directory + i * 12, 4), where = at(directory + i * 12 + 8, 4);
+        if (type == 6) exception = where;
+        if (type == 4) modules = where;
+    }
+    if (!exception || exception + 32 > dump.size()) return false;
+    out.code = static_cast<uint32_t>(at(exception + 8, 4));
+    const uint64_t address = at(exception + 24, 8);
+    const uint64_t count = modules ? std::min<uint64_t>(at(modules, 4), 10000) : 0;
+    for (uint64_t i = 0; i < count; ++i) {
+        const uint64_t m = modules + 4 + i * 108, base = at(m, 8), size = at(m + 8, 4);
+        if (address < base || address - base >= size) continue;
+        out.offset = address - base;
+        out.stamp = static_cast<uint32_t>(at(m + 16, 4));
+        const uint64_t name = at(m + 20, 4), length = std::min<uint64_t>(at(name, 4), 2048);
+        for (uint64_t k = 0; k + 1 < length; k += 2) { // UTF-16; the comparison and the file name need ASCII only
+            const uint64_t c = at(name + 4 + k, 2);
+            out.module += c > 0 && c < 128 ? static_cast<char>(c) : '?';
+        }
+        break;
+    }
+    return true;
+}
+
+std::vector<size_t> sameCrash(const std::vector<Report>& reports, size_t index) {
+    std::vector<size_t> out;
+    for (size_t i = 0; i < reports.size(); ++i)
+        if (i == index || (!reports[index].crashKey.empty() && reports[i].crashKey == reports[index].crashKey)) out.push_back(i);
+    return out;
 }
 
 bool readProject(const std::string& directory, Project& out) {

@@ -48,6 +48,16 @@ struct MpTestResult {
     std::string line;   // the PASS/FAIL line
     std::string output;
 };
+
+// The results as a JUnit XML file, which CI services show test by test (MkQA --run-tests --junit <file>)
+struct TestCase {
+    std::string name; // scenario file name without extension, "mp_test"
+    bool passed = false;
+    double seconds = 0.0;
+    std::string message; // why it failed
+    std::string output;
+};
+std::string junitXml(const std::string& suite, const std::vector<TestCase>& cases);
 MpTestResult parseMpTestOutput(const std::string& output, int exitCode);
 std::vector<std::string> mpTestArgs(const Project& project, uint32_t clients, uint32_t ticks);
 

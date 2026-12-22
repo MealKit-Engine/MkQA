@@ -128,9 +128,10 @@ void App::buildCommands(const std::string& userDir) {
     const auto list = [this] { return m_listFocused; };
     using namespace mkkit::keys;
     m_shell.setup(&tr, userDir, iconFont, {
-        {.name = trn("Reports"), .chord = ImGuiMod_Ctrl | ImGuiKey_1, .run = [] { ImGui::SetWindowFocus("###Reports"); },
+        {.name = trn("Reports"), .chord = ImGuiMod_Ctrl | ImGuiKey_1, .run = [this] { m_shell.dock.show("Reports"); },
          .section = trn("View")},
         {.name = trn("Tests"), .chord = ImGuiMod_Ctrl | ImGuiKey_2, .run = [this] { m_selectTests = true; }, .section = trn("View")},
+        {.name = trn("Detail"), .run = [this] { m_shell.dock.show("Detail"); }, .section = trn("View")},
         {.name = trn("Refresh"), .chord = kRefresh,
          .run = [this] {
              m_listKey.clear();
@@ -155,7 +156,7 @@ void App::buildCommands(const std::string& userDir) {
          .keysApply = list},
         {.name = trn("Search"), .chord = kFind,
          .run = [this] {
-             ImGui::SetWindowFocus("###Reports");
+             m_shell.dock.show("Reports");
              m_focusSearch = true;
          },
          .section = trn("Edit"), .flags = mkkit::kWhileTyping},
@@ -179,7 +180,7 @@ void App::paletteItems(const char* query, const mkkit::Palette::Add& add) {
         const std::string label = r.value("note").empty() ? r.entry.name : r.entry.name + "  " + r.value("note");
         add(label, kindLabel(r.entry.kind),
             [this, i] {
-                ImGui::SetWindowFocus("###Reports");
+                m_shell.dock.show("Reports");
                 select(static_cast<int>(i));
             },
             mkkit::fuzzyScore(label, query));
@@ -288,6 +289,7 @@ bool App::useProject(const std::string& directory) {
     m_folder = gameFolder(m_project.name);
     m_listKey.clear();
     m_reports.clear();
+    m_same.clear();
     select(-1);
     refresh();
     m_results.clear();
@@ -310,6 +312,8 @@ void App::refresh() {
         loadReport(e, r); // a broken one stays in the list with its error
         m_reports.push_back(std::move(r));
     }
+    m_same.clear();
+    for (size_t i = 0; i < m_reports.size(); ++i) m_same.push_back(sameCrash(m_reports, i));
     int index = -1;
     for (size_t i = 0; i < m_reports.size(); ++i) {
         const Entry& e = m_reports[i].entry;
@@ -365,15 +369,15 @@ void App::frame(double dt) {
         return;
     }
     drawStatusBar(); // before the dock space: it takes its height off the work area
-    const ImGuiID dockspace = ImGui::DockSpaceOverViewport(0, nullptr, ImGuiDockNodeFlags_PassthruCentralNode);
+    const ImGuiID dockspace = m_shell.dock.overViewport(0, ImGuiDockNodeFlags_PassthruCentralNode);
     const bool first = !m_layoutDone;
     if (first || m_layoutReset) layoutDocks(dockspace);
     drawReportsPanel();
     drawTestsPanel();
     drawDetailPanel();
-    if (first && !m_selectTests) ImGui::SetWindowFocus("###Reports");
+    if (first && !m_selectTests && m_shell.dock.isOpen("Reports")) m_shell.dock.show("Reports");
     if (m_selectTests && !first) { // the dock tabs exist from the second frame on
-        ImGui::SetWindowFocus("###Tests");
+        m_shell.dock.show("Tests");
         m_selectTests = false;
     }
     drawDeletePopup();
@@ -387,6 +391,8 @@ void App::layoutDocks(unsigned dockspace) {
     if (!reset && ImGui::DockBuilderGetNode(dockspace) && ImGui::DockBuilderGetNode(dockspace)->IsSplitNode() &&
         ImGui::FindWindowSettingsByID(ImHashStr("###Reports")))
         return; // imgui.ini has a layout
+    m_shell.dock.reset(); // a maximized panel goes back into the new layout
+    m_shell.dock.openAll();
     ImGui::DockBuilderRemoveNode(dockspace);
     ImGui::DockBuilderAddNode(dockspace, ImGuiDockNodeFlags_DockSpace);
     ImGui::DockBuilderSetNodeSize(dockspace, ImGui::GetMainViewport()->WorkSize);
@@ -421,8 +427,9 @@ void App::drawMenu() {
         c.menuItem("Command Palette");
         c.menuItem("Keyboard Shortcuts");
         ImGui::Separator();
-        c.menuItem("Reports", !m_testsPage);
-        c.menuItem("Tests", m_testsPage);
+        m_shell.panelItems({"Reports", "Tests", "Detail"});
+        ImGui::Separator();
+        c.menuItem("Maximize Panel", m_shell.dock.maximized());
         c.menuItem("Reset layout");
         ImGui::EndMenu();
     }
@@ -477,12 +484,19 @@ bool App::shown(const Report& r) const {
     const Kind kind = r.entry.kind;
     if ((kind == Kind::Bug && !m_showBug) || (kind == Kind::Crash && !m_showCrash) || (kind == Kind::Replay && !m_showReplay)) return false;
     const std::string haystack = r.entry.name + " " + r.value("note") + " " + r.value("scene") + " " + r.value("gameVersion") + " " +
-                                 r.value("engine") + " " + r.value("commit");
+                                 r.value("engine") + " " + r.value("commit") + " " + r.crashSite;
+    if (m_groupCrashes && !m_search[0]) { // a search looks at every report
+        const size_t index = static_cast<size_t>(&r - m_reports.data());
+        if (m_same[index].front() != index) return false;
+    }
     return contains(haystack, m_search);
 }
 
 void App::drawReportsPanel() {
-    const bool visible = ImGui::Begin(panelTitle(kIconBug, "Reports").c_str());
+    m_reportsVisible = false;
+    bool* open = m_shell.dock.panel("Reports"); // nullptr: closed
+    if (!open) return;
+    const bool visible = ImGui::Begin(panelTitle(kIconBug, "Reports").c_str(), open);
     // The detail panel shows what the visible list has picked; side by side, the one focused last
     m_reportsVisible = visible;
     if (visible && (!m_testsVisible || ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows))) m_testsPage = false;
@@ -493,6 +507,11 @@ void App::drawReportsPanel() {
         form::chip(tr("Crashes"), &m_showCrash);
         ImGui::SameLine();
         form::chip(tr("Replays"), &m_showReplay);
+        if (std::any_of(m_same.begin(), m_same.end(), [](const auto& same) { return same.size() > 1; })) {
+            ImGui::SameLine();
+            form::chip(tr("Group crashes"), &m_groupCrashes);
+            ImGui::SetItemTooltip("%s", tr("Shows a crash that came several times once, as its newest report"));
+        }
         const float button = ImGui::GetFrameHeight(), gap = ImGui::GetStyle().ItemSpacing.x;
         ImGui::SameLine(std::max(ImGui::GetCursorPosX(), ImGui::GetWindowContentRegionMax().x - button * 2.0f - gap));
         if (iconButton(kIconRefresh, tr("Refresh"))) m_shell.commands.run("Refresh");
@@ -508,8 +527,10 @@ void App::drawReportsPanel() {
 }
 
 void App::drawTestsPanel() {
-    const std::string title = panelTitle(kIconBeaker, "Tests");
-    const bool visible = ImGui::Begin(title.c_str());
+    m_testsVisible = false;
+    bool* open = m_shell.dock.panel("Tests");
+    if (!open) return;
+    const bool visible = ImGui::Begin(panelTitle(kIconBeaker, "Tests").c_str(), open);
     m_testsVisible = visible;
     if (visible) {
         if (!m_reportsVisible || ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) m_testsPage = true;
@@ -519,7 +540,9 @@ void App::drawTestsPanel() {
 }
 
 void App::drawDetailPanel() {
-    if (ImGui::Begin(panelTitle(kIconInspector, "Detail").c_str())) {
+    bool* open = m_shell.dock.panel("Detail"); // nullptr: closed
+    if (!open) return;
+    if (ImGui::Begin(panelTitle(kIconInspector, "Detail").c_str(), open)) {
         if (m_testsPage) drawTestDetail();
         else drawDetail();
     }
@@ -569,15 +592,16 @@ void App::drawList() {
         if (r.error.empty() && kind == Kind::Replay)
             detail = trf("%s, %u player(s), %u s", when.c_str(), r.recording.players, r.recording.ticks / std::max(1u, m_project.tickRate));
         else if (r.error.empty() && !r.value("tick").empty()) detail = trf("%s, tick %s", when.c_str(), r.value("tick").c_str());
+        const size_t times = m_same[i].front() == i ? m_same[i].size() : 1;
         ImGui::PushID(static_cast<int>(i));
         const mkkit::ListRowResult row = mkkit::listRow({.id = "report",
-                                                         .name = note.empty() ? std::string(kindLabel(kind)) : note,
+                                                         .name = !note.empty() ? note : !r.crashSite.empty() ? r.crashSite : std::string(kindLabel(kind)),
                                                          .detail = detail,
-                                                         .state = r.error.empty() ? std::string() : std::string(tr("can't be read")),
+                                                         .state = !r.error.empty() ? std::string(tr("can't be read")) : times > 1 ? trf("%d times", static_cast<int>(times)) : std::string(),
                                                          .stateColor = mkkit::danger(),
                                                          .picture = [this, kind](ImDrawList& draw, ImVec2 min, float size) { kindPicture(draw, min, size, kind, iconFont); },
                                                          .selected = m_selected == static_cast<int>(i),
-                                                         .tooltip = r.error.empty() ? nullptr : r.error.c_str()});
+                                                         .tooltip = !r.error.empty() ? r.error.c_str() : !r.crashSite.empty() ? r.crashSite.c_str() : nullptr});
         if (row.clicked) select(static_cast<int>(i));
         m_listFocused = m_listFocused || ImGui::IsItemFocused();
         if (row.opened) openInEditor(r);
@@ -640,6 +664,26 @@ void App::drawDetail() {
     if (!r.value("note").empty()) {
         ImGui::Spacing();
         ImGui::TextWrapped("\"%s\"", r.value("note").c_str());
+    }
+    if (!r.crashSite.empty()) {
+        ImGui::Spacing();
+        ImGui::TextWrapped("%s", r.crashSite.c_str());
+        const std::vector<size_t> same = m_same[static_cast<size_t>(m_selected)];
+        if (r.crashKey.empty()) {
+            ImGui::TextDisabled("%s", tr("The report doesn't say enough to find the same crash in others"));
+        } else if (same.size() > 1) {
+            const std::string title = trf("The same crash came %d times", static_cast<int>(same.size()));
+            if (ImGui::TreeNodeEx("##same", ImGuiTreeNodeFlags_SpanAvailWidth, "%s", title.c_str())) {
+                for (const size_t i : same) {
+                    const Report& other = m_reports[i];
+                    const std::string line = (other.entry.stamp.empty() ? other.entry.name : other.entry.stamp) + "  " + other.value("gameVersion") + "  " + other.value("scene");
+                    ImGui::PushID(static_cast<int>(i));
+                    if (ImGui::Selectable(line.c_str(), static_cast<int>(i) == m_selected)) select(static_cast<int>(i));
+                    ImGui::PopID();
+                }
+                ImGui::TreePop();
+            }
+        }
     }
     ImGui::Spacing();
     if (ImGui::BeginTable("##info", 2, ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_SizingFixedFit)) {
