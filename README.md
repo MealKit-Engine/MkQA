@@ -40,7 +40,7 @@ build.bat install    :: also copy to %LOCALAPPDATA%\MealKit\tools\qa (the editor
 
 Other systems: `cmake -S . -B build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build/linux && ctest --test-dir build/linux` (`build/<os>`: `linux`, `macos`).
 
-Command line: `MkQA [--project <folder>] [--select <report name>] [--tests] [--lang ko|en]`. Without a window: `--list` prints the reports (with each crash's reason and how often it came), `--run-tests [--mp-test] [--junit <file.xml>]` runs the scenarios (and mp_test), exits with 1 on a failure and can write the results as JUnit XML for a CI service, `--make-scenario <report name>` does Save as Scenario.
+Command line: `MkQA [--project <folder>] [--select <report name>] [--tests] [--lang ko|en]`. Without a window: `--list` prints the reports (with each crash's reason and how often it came), `--run-tests [--mp-test] [--junit <file.xml>] [--timeout <seconds>]` runs the scenarios (and mp_test), exits with 1 on a failure and can write the results as JUnit XML for a CI service (a scenario that takes longer than 600 s, or the given time, is ended and fails), `--make-scenario <report name>` does Save as Scenario.
 
 ## Working on it
 

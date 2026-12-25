@@ -91,6 +91,7 @@ ScenarioResult parseScenarioOutput(const std::string& output, int exitCode) {
     r.state = summary && exitCode == 0 && r.failed == 0 && r.failures.empty() ? ScenarioResult::State::Passed
                                                                                : ScenarioResult::State::Failed;
     if (!summary) r.failures.push_back("no SCENARIO line (exit code " + std::to_string(exitCode) + ")");
+    else if (exitCode != 0 && r.failed == 0 && r.failures.empty()) r.failures.push_back("the checks passed, but the game ended with exit code " + std::to_string(exitCode));
     return r;
 }
 
@@ -99,6 +100,13 @@ std::vector<std::string> scenarioArgs(const std::string& headless, const std::st
     if (updateExpected) args.push_back("--update-expected");
     return args;
 }
+
+unsigned mpTestTimeout(uint32_t clients, uint32_t ticks) {
+    // tools/mp_test.ps1 waits for each game in turn, ticks / 30 + 30 seconds at most
+    return (clients + 1) * (ticks / 30 + 30) + 120;
+}
+
+std::string timeoutMessage(unsigned seconds) { return "no end after " + std::to_string(seconds) + " s: stopped"; }
 
 bool writeScenarioFromReport(const Report& report, const Project& project, std::string& scenarioPath, std::string& error) {
     if (!report.recording.valid) {

@@ -37,6 +37,10 @@ struct ScenarioResult {
 // From the process output and exit code. No SCENARIO line (crash, missing scene) is a failure with the output as the reason
 ScenarioResult parseScenarioOutput(const std::string& output, int exitCode);
 std::vector<std::string> scenarioArgs(const std::string& headless, const std::string& scenario, bool updateExpected);
+// A run that takes longer hangs and is ended (seconds). mp_test ends its own games first, so its limit is only for when that fails
+inline constexpr unsigned kScenarioTimeout = 600;
+unsigned mpTestTimeout(uint32_t clients, uint32_t ticks);
+std::string timeoutMessage(unsigned seconds); // the failure line of such a run
 
 // Scenario test from a report's recording: tests/<kind>_<name>.rec + tests/<kind>_<name>.scenario (inputs, ticks to the report's tick,
 // scene) without checks; running it with --update-expected then writes the checks. A file of that name is refused

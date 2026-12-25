@@ -359,6 +359,8 @@ void testTests(const fs::path& root) {
     r = parseScenarioOutput("[ERROR] scene not found\n", 1);
     CHECK(r.state == ScenarioResult::State::Failed && r.failures.size() == 1);
     CHECK(scenarioArgs("h", "a", true).back() == "--update-expected" && scenarioArgs("h", "a", false).size() == 3);
+    r = parseScenarioOutput("SCENARIO ok a.scenario checks=4\n", 139); // crashed while closing
+    CHECK(r.state == ScenarioResult::State::Failed && r.failures.size() == 1 && r.failures[0].find("139") != std::string::npos);
     MpTestResult m = parseMpTestOutput("x\nPASS: 4 peers identical after 900 ticks\n", 0);
     CHECK(m.passed && m.line == "PASS: 4 peers identical after 900 ticks");
     m = parseMpTestOutput("FAIL: see build\\mp_test\n", 1);

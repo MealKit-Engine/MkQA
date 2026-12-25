@@ -217,9 +217,12 @@ void App::runAll() {
 }
 
 void App::stopRuns() {
-    m_runner.cancelPending();
+    m_runner.stop();
     for (auto& [id, file] : m_scenarioJobs)
         if (m_results[file].state == ScenarioResult::State::Running) m_results[file].state = ScenarioResult::State::NotRun;
+    m_scenarioJobs.clear(); // the stopped job still comes out of the runner: nobody waits for it
+    if (m_mpJob) m_mp = {};
+    m_mpJob = 0;
 }
 
 void App::init(const std::string& project, const std::string& select, const std::string& userDir) {
@@ -278,9 +281,7 @@ bool App::useProject(const std::string& directory) {
         setStatus(trf("%s has no mealkit.project", directory.c_str()), true);
         return false;
     }
-    stopRuns(); // the other project's waiting tests
-    m_scenarioJobs.clear();
-    m_mpJob = 0;
+    stopRuns(); // the other project's tests
     m_project = p;
     mkcontract::readProject(p.directory, m_info);
     if (m_remember && m_info.valid) mkcontract::addRecentProject(p.directory);
@@ -823,14 +824,15 @@ void App::runScenario(const std::string& file, bool updateExpected) {
     ScenarioResult& r = m_results[file];
     r = {};
     r.state = ScenarioResult::State::Running;
-    m_scenarioJobs[m_runner.add(scenarioArgs(headless, file, updateExpected))] = file;
+    m_scenarioJobs[m_runner.add(scenarioArgs(headless, file, updateExpected), kScenarioTimeout)] = file;
 }
 
 void App::runMpTest() {
     if (needBuild(gameExe(m_project))) return;
     m_mp = {};
     m_mp.line = tr("running...");
-    m_mpJob = m_runner.add(mpTestArgs(m_project, static_cast<uint32_t>(m_mpClients), static_cast<uint32_t>(m_mpTicks)));
+    m_mpJob = m_runner.add(mpTestArgs(m_project, static_cast<uint32_t>(m_mpClients), static_cast<uint32_t>(m_mpTicks)),
+                           mpTestTimeout(static_cast<uint32_t>(m_mpClients), static_cast<uint32_t>(m_mpTicks)));
     m_testSelected = "mp_test";
 }
 
@@ -838,12 +840,15 @@ void App::pollJobs() {
     for (Runner::Job& job : m_runner.takeFinished()) {
         if (job.id == m_mpJob) {
             m_mp = parseMpTestOutput(job.output, job.exitCode);
+            if (job.timedOut) m_mp.passed = false, m_mp.line = "FAIL: " + timeoutMessage(job.timeoutSeconds);
             m_mpJob = 0;
             continue;
         }
         const auto it = m_scenarioJobs.find(job.id);
         if (it == m_scenarioJobs.end()) continue;
-        m_results[it->second] = parseScenarioOutput(job.output, job.exitCode);
+        ScenarioResult& r = m_results[it->second];
+        r = parseScenarioOutput(job.output, job.exitCode);
+        if (job.timedOut) r.state = ScenarioResult::State::Failed, r.failures.insert(r.failures.begin(), timeoutMessage(job.timeoutSeconds));
         m_scenarioJobs.erase(it);
     }
 }
@@ -870,7 +875,7 @@ void App::drawTests() {
     ImGui::BeginDisabled(!m_runner.busy());
     if (mkkit::actionButton(kIconStop, tr("Stop"), {.iconFont = iconFont})) stopRuns();
     ImGui::EndDisabled();
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", tr("Cancels the waiting runs (the running one finishes)"));
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", tr("Stops the running test and cancels the waiting ones"));
     unsigned passed = 0, failed = 0;
     for (const std::string& f : m_scenarios) {
         const auto it = m_results.find(f);

@@ -70,7 +70,7 @@ constexpr mkkit::Translation kKorean[] = {
     {"Saved tests/%s.scenario. Keep the checks that show the bug.", "tests/%s.scenario를 저장했어요. 버그를 보여 주는 검사만 남기세요."},
     {"Run All", "모두 실행"},
     {"Stop", "중지"},
-    {"Cancels the waiting runs (the running one finishes)", "대기 중인 실행을 취소해요(실행 중인 것은 끝까지 가요)"},
+    {"Stops the running test and cancels the waiting ones", "실행 중인 테스트를 멈추고 대기 중인 것도 취소해요"},
     {"%u passed, %u failed", "%u개 통과, %u개 실패"},
     {"No scenario tests in tests/. Save one from a report ([Save as Scenario]) or from editor play.", "tests/에 시나리오 테스트가 없어요. 리포트([시나리오로 저장])나 에디터 플레이에서 저장하세요."},
     {"Scenario", "시나리오"},
