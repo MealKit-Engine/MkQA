@@ -62,6 +62,7 @@ private:
     void drawStart();
     void drawStatusBar();
     void refresh();
+    void loadReports(); // the reports refresh() left to load, a few milliseconds per frame
     void select(int index);
     void drawMenu();
     void layoutDocks(unsigned dockspace);
@@ -97,7 +98,9 @@ private:
     std::vector<Report> m_reports;
     std::string m_listKey; // file names + sizes at the last refresh (rescanned when it changes)
     double m_sinceScan = 0.0;
-    std::vector<std::vector<size_t>> m_same; // per report: the reports of the same crash, newest first (Reports.h sameCrash)
+    std::vector<CrashGroup> m_same; // per report (Reports.h crashGroups)
+    bool m_loading = false;
+    size_t m_loadNext = 0; // the reports before it are loaded
     int m_selected = -1;
     std::string m_selectName;
 

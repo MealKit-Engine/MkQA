@@ -6,12 +6,14 @@
 #include <mkcontract/Text.h>
 
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <system_error>
+#include <unordered_map>
 
 namespace fs = std::filesystem;
 
@@ -30,22 +32,40 @@ uint64_t get(const uint8_t* p, int bytes) {
 }
 
 uint32_t crc32(const uint8_t* data, size_t size) {
-    static uint32_t table[256] = {};
-    if (!table[1])
+    // Eight bytes at a time (slicing-by-8): screenshots and dumps are megabytes. table[k][b] = the CRC of b followed by k zero bytes
+    static const auto table = [] {
+        std::array<std::array<uint32_t, 256>, 8> t{};
         for (uint32_t i = 0; i < 256; ++i) {
             uint32_t c = i;
             for (int k = 0; k < 8; ++k) c = (c & 1) ? 0xEDB88320u ^ (c >> 1) : c >> 1;
-            table[i] = c;
+            t[0][i] = c;
         }
+        for (uint32_t i = 0; i < 256; ++i)
+            for (size_t k = 1; k < 8; ++k) t[k][i] = t[0][t[k - 1][i] & 0xFF] ^ (t[k - 1][i] >> 8);
+        return t;
+    }();
     uint32_t c = 0xFFFFFFFFu;
-    for (size_t i = 0; i < size; ++i) c = table[(c ^ data[i]) & 0xFF] ^ (c >> 8);
+    size_t i = 0;
+    for (; i + 8 <= size; i += 8) {
+        const uint8_t* p = data + i;
+        const uint32_t low = c ^ (uint32_t(p[0]) | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24);
+        c = table[7][low & 0xFF] ^ table[6][(low >> 8) & 0xFF] ^ table[5][(low >> 16) & 0xFF] ^ table[4][low >> 24] ^
+            table[3][p[4]] ^ table[2][p[5]] ^ table[1][p[6]] ^ table[0][p[7]];
+    }
+    for (; i < size; ++i) c = table[0][(c ^ data[i]) & 0xFF] ^ (c >> 8);
     return c ^ 0xFFFFFFFFu;
 }
 
 bool readBytes(const std::string& path, std::vector<uint8_t>& out) {
     std::ifstream in(mkcontract::pathOf(path), std::ios::binary);
     if (!in) return false;
-    out.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    in.seekg(0, std::ios::end);
+    const std::streamoff size = in.tellg();
+    if (size < 0) return false; // a folder
+    in.seekg(0);
+    out.resize(static_cast<size_t>(size));
+    in.read(reinterpret_cast<char*>(out.data()), static_cast<std::streamsize>(size));
+    out.resize(static_cast<size_t>(in.gcount())); // it got shorter meanwhile
     return true;
 }
 
@@ -299,6 +319,7 @@ std::string Report::summaryText() const {
 bool loadReport(const Entry& entry, Report& out) {
     out = Report{};
     out.entry = entry;
+    out.loaded = true;
     if (entry.kind == Kind::Replay) {
         std::vector<uint8_t> bytes;
         if (!readBytes(entry.path, bytes)) {
@@ -343,6 +364,20 @@ bool loadReport(const Entry& entry, Report& out) {
     return true;
 }
 
+std::vector<Report> keepLoaded(const std::vector<Entry>& entries, std::vector<Report>&& old) {
+    std::unordered_map<std::string, size_t> byPath;
+    for (size_t i = 0; i < old.size(); ++i)
+        if (old[i].loaded) byPath.emplace(old[i].entry.path, i);
+    std::vector<Report> out;
+    out.reserve(entries.size());
+    for (const Entry& e : entries) {
+        const auto it = byPath.find(e.path);
+        if (it != byPath.end() && old[it->second].entry.bytes == e.bytes) out.push_back(std::move(old[it->second]));
+        else out.emplace_back().entry = e;
+    }
+    return out;
+}
+
 // Minidump layout: minidumpapiset.h MINIDUMP_HEADER, _DIRECTORY, _EXCEPTION_STREAM, _MODULE (108 bytes), _STRING
 bool readDumpSite(const std::vector<uint8_t>& dump, DumpSite& out) {
     out = DumpSite{};
@@ -378,6 +413,21 @@ std::vector<size_t> sameCrash(const std::vector<Report>& reports, size_t index) 
     std::vector<size_t> out;
     for (size_t i = 0; i < reports.size(); ++i)
         if (i == index || (!reports[index].crashKey.empty() && reports[i].crashKey == reports[index].crashKey)) out.push_back(i);
+    return out;
+}
+
+std::vector<CrashGroup> crashGroups(const std::vector<Report>& reports) {
+    std::vector<CrashGroup> out(reports.size());
+    std::unordered_map<std::string, CrashGroup> byKey;
+    for (size_t i = 0; i < reports.size(); ++i) {
+        if (reports[i].crashKey.empty()) continue;
+        const auto [it, first] = byKey.try_emplace(reports[i].crashKey, CrashGroup{i, 1});
+        if (!first) ++it->second.count;
+    }
+    for (size_t i = 0; i < reports.size(); ++i) {
+        const auto it = reports[i].crashKey.empty() ? byKey.end() : byKey.find(reports[i].crashKey);
+        out[i] = it == byKey.end() ? CrashGroup{i, 1} : it->second;
+    }
     return out;
 }
 

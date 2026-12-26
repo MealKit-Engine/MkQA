@@ -48,6 +48,7 @@ std::vector<Entry> listEntries(const std::string& gameFolder);
 
 struct Report {
     Entry entry;
+    bool loaded = false; // loadReport ran (a broken file too); before that only entry is filled
     std::vector<std::pair<std::string, std::string>> info; // info.txt "key = value" lines in order
     std::string header;                                    // first # line of info.txt ("MealKit bug report")
     std::string log;
@@ -66,6 +67,9 @@ struct Report {
 };
 bool loadReport(const Entry& entry, Report& out);
 
+// The list for the folder's entries now: a report of old whose file didn't change (path and size) moves over, the others are still to load
+std::vector<Report> keepLoaded(const std::vector<Entry>& entries, std::vector<Report>&& old);
+
 // Where a minidump's exception is, from its exception and module streams. The offset in the module stays the same from run to run
 // (the address doesn't: Windows loads a program elsewhere each time), and stamp tells builds apart
 struct DumpSite {
@@ -78,6 +82,12 @@ bool readDumpSite(const std::vector<uint8_t>& dump, DumpSite& out);
 
 // The reports of the same crash as reports[index], itself included, in list order (newest first)
 std::vector<size_t> sameCrash(const std::vector<Report>& reports, size_t index);
+// The same for every report at once: per report, the newest report of its crash and how many there are
+struct CrashGroup {
+    size_t newest = 0;
+    size_t count = 1;
+};
+std::vector<CrashGroup> crashGroups(const std::vector<Report>& reports);
 
 // mealkit.project of a project folder
 struct Project {

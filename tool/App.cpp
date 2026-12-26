@@ -30,6 +30,7 @@ namespace form = mktool::form;
 namespace {
 
 constexpr double kScanSeconds = 2.0; // new reports appear while the game runs
+constexpr Uint64 kLoadMilliseconds = 8; // per frame, so the window answers while a long list loads
 // Glyphs from engine docs/TOOL_DESIGN.md section 2 (Fluent UI System Icons, names in comments)
 constexpr const char* kIconFolderOpen = "\xEF\x90\xAE"; // folder_open show in Explorer
 constexpr const char* kIconLaunch = "\xEF\x96\x82";     // open open in its program
@@ -304,16 +305,15 @@ void App::refresh() {
     const std::vector<Entry> entries = listEntries(m_folder);
     const std::string key = listKey(entries);
     if (key == m_listKey) return;
-    m_listKey = key;
     const std::string selectedPath = m_selected >= 0 ? m_reports[static_cast<size_t>(m_selected)].entry.path : std::string();
-    m_reports.clear();
-    for (const Entry& e : entries) {
-        Report r;
-        loadReport(e, r); // a broken one stays in the list with its error
-        m_reports.push_back(std::move(r));
-    }
-    m_same.clear();
-    for (size_t i = 0; i < m_reports.size(); ++i) m_same.push_back(sameCrash(m_reports, i));
+    m_reports = keepLoaded(entries, m_listKey.empty() ? std::vector<Report>() : std::move(m_reports)); // F5 reads every file again
+    m_listKey = key;
+    m_same = crashGroups(m_reports);
+    std::vector<bool> wasKept;
+    for (const Report& r : m_reports) wasKept.push_back(r.loaded);
+    m_loading = true;
+    m_loadNext = 0;
+    loadReports();
     int index = -1;
     for (size_t i = 0; i < m_reports.size(); ++i) {
         const Entry& e = m_reports[i].entry;
@@ -321,8 +321,26 @@ void App::refresh() {
     }
     m_selectName.clear();
     if (index < 0 && !m_reports.empty()) index = 0;
+    if (index >= 0 && m_reports[static_cast<size_t>(index)].entry.path == selectedPath && wasKept[static_cast<size_t>(index)]) {
+        m_selected = index; // the same report at another place in the list: its screenshot and log filter stay
+        return;
+    }
     m_selected = -1; // reload the screenshot
     select(index);
+}
+
+void App::loadReports() {
+    if (!m_loading) return;
+    const Uint64 end = SDL_GetTicks() + kLoadMilliseconds;
+    for (; m_loadNext < m_reports.size(); ++m_loadNext) {
+        Report& r = m_reports[m_loadNext];
+        if (r.loaded) continue;
+        if (m_remember && SDL_GetTicks() >= end) return; // a --frames run shows the whole list at once
+        loadReport(Entry(r.entry), r); // a broken one stays in the list with its error
+        r.screenshot = std::vector<uint8_t>(); // megabytes each: select() reads the picked one's again
+    }
+    m_loading = false;
+    m_same = crashGroups(m_reports);
 }
 
 void App::select(int index) {
@@ -332,9 +350,14 @@ void App::select(int index) {
     m_shot = nullptr;
     m_logFilter[0] = 0;
     if (index < 0 || !renderer) return;
-    const Report& r = m_reports[static_cast<size_t>(index)];
-    if (r.screenshot.empty()) return;
-    SDL_IOStream* io = SDL_IOFromConstMem(r.screenshot.data(), r.screenshot.size());
+    Report& r = m_reports[static_cast<size_t>(index)];
+    Report full;
+    loadReport(r.entry, full);
+    const std::vector<uint8_t> screenshot = std::move(full.screenshot);
+    full.screenshot = std::vector<uint8_t>();
+    if (!r.loaded) r = std::move(full);
+    if (screenshot.empty()) return;
+    SDL_IOStream* io = SDL_IOFromConstMem(screenshot.data(), screenshot.size());
     if (SDL_Surface* surface = io ? SDL_LoadPNG_IO(io, true) : nullptr) {
         m_shot = SDL_CreateTextureFromSurface(renderer, surface);
         m_shotW = static_cast<float>(surface->w);
@@ -357,6 +380,7 @@ void App::frame(double dt) {
         refresh();
         refreshScenarios();
     }
+    loadReports();
     pollJobs();
     if (languageOverride.empty()) mkkit::followLanguage(); // MkManager or another Mk tool changed the suite language
     m_shell.frame([this](const char* query, const mkkit::Palette::Add& add) { paletteItems(query, add); });
@@ -487,7 +511,7 @@ bool App::shown(const Report& r) const {
                                  r.value("engine") + " " + r.value("commit") + " " + r.crashSite;
     if (m_groupCrashes && !m_search[0]) { // a search looks at every report
         const size_t index = static_cast<size_t>(&r - m_reports.data());
-        if (m_same[index].front() != index) return false;
+        if (m_same[index].newest != index) return false;
     }
     return contains(haystack, m_search);
 }
@@ -507,7 +531,7 @@ void App::drawReportsPanel() {
         form::chip(tr("Crashes"), &m_showCrash);
         ImGui::SameLine();
         form::chip(tr("Replays"), &m_showReplay);
-        if (std::any_of(m_same.begin(), m_same.end(), [](const auto& same) { return same.size() > 1; })) {
+        if (std::any_of(m_same.begin(), m_same.end(), [](const CrashGroup& same) { return same.count > 1; })) {
             ImGui::SameLine();
             form::chip(tr("Group crashes"), &m_groupCrashes);
             ImGui::SetItemTooltip("%s", tr("Shows a crash that came several times once, as its newest report"));
@@ -589,7 +613,7 @@ void App::drawList() {
         if (r.error.empty() && kind == Kind::Replay)
             detail = trf("%s, %u player(s), %u s", when.c_str(), r.recording.players, r.recording.ticks / std::max(1u, m_project.tickRate));
         else if (r.error.empty() && !r.value("tick").empty()) detail = trf("%s, tick %s", when.c_str(), r.value("tick").c_str());
-        const size_t times = m_same[i].front() == i ? m_same[i].size() : 1;
+        const size_t times = m_same[i].newest == i ? m_same[i].count : 1;
         ImGui::PushID(static_cast<int>(i));
         const mkkit::ListRowResult row = mkkit::listRow({.id = "report",
                                                          .name = !note.empty() ? note : !r.crashSite.empty() ? r.crashSite : std::string(kindLabel(kind)),
@@ -663,13 +687,13 @@ void App::drawDetail() {
     if (!r.crashSite.empty()) {
         ImGui::Spacing();
         ImGui::TextWrapped("%s", r.crashSite.c_str());
-        const std::vector<size_t> same = m_same[static_cast<size_t>(m_selected)];
+        const size_t times = m_same[static_cast<size_t>(m_selected)].count;
         if (r.crashKey.empty()) {
             ImGui::TextDisabled("%s", tr("The report doesn't say enough to find the same crash in others"));
-        } else if (same.size() > 1) {
-            const std::string title = trf("The same crash came %d times", static_cast<int>(same.size()));
+        } else if (times > 1) {
+            const std::string title = trf("The same crash came %d times", static_cast<int>(times));
             if (ImGui::TreeNodeEx("##same", ImGuiTreeNodeFlags_SpanAvailWidth, "%s", title.c_str())) {
-                for (const size_t i : same) {
+                for (const size_t i : sameCrash(m_reports, static_cast<size_t>(m_selected))) {
                     const Report& other = m_reports[i];
                     const std::string line = (other.entry.stamp.empty() ? other.entry.name : other.entry.stamp) + "  " + other.value("gameVersion") + "  " + other.value("scene");
                     ImGui::PushID(static_cast<int>(i));

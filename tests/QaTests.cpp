@@ -203,6 +203,21 @@ void testReports(const fs::path& root) {
     CHECK(list.size() == 4 && loadReport(list[1], r));
     CHECK(r.recording.valid && r.recording.ticks == 60 && r.info.empty());
 
+    // A new look at the folder loads only what changed
+    std::vector<Report> kept;
+    for (const Entry& e : list) loadReport(e, kept.emplace_back());
+    std::vector<Entry> later = list;
+    if (later.size() == 4) {
+        later[1].bytes += 8; // still being written at the last look
+        later.erase(later.begin());
+        later.push_back(list[0]); // elsewhere in the list
+        later.push_back(list[0]);
+        later.back().path += ".new";
+        kept = keepLoaded(later, std::move(kept));
+        CHECK(kept.size() == 5 && !kept[0].loaded && kept[1].loaded && kept[2].loaded && kept[3].loaded && !kept[4].loaded);
+        CHECK(kept[2].value("note") == "falls through the floor" && kept[3].hasDump && kept[4].entry.path == later[4].path);
+    }
+
     std::string error;
     CHECK(list.size() == 4 && removeEntry(list[2], error));
     CHECK(listEntries(str(game)).size() == 3);
@@ -260,6 +275,9 @@ void testCrashes(const fs::path& root) {
     all.push_back(load("d.zip", access, "", dump(0xC0000005u, 0x7FF700001A2Bull, 0x7FF700000000ull, 6))); // another build
     CHECK(all[0].crashSite == "c0000005 at Game.exe+0x1a2b");
     CHECK(sameCrash(all, 0) == std::vector<size_t>({0, 1}) && sameCrash(all, 1) == std::vector<size_t>({0, 1}));
+    const std::vector<CrashGroup> groups = crashGroups(all);
+    CHECK(groups.size() == 4 && groups[0].newest == 0 && groups[0].count == 2 && groups[1].newest == 0 && groups[1].count == 2);
+    CHECK(groups.size() == 4 && groups[2].newest == 2 && groups[2].count == 1);
     CHECK(sameCrash(all, 2).size() == 1 && sameCrash(all, 3).size() == 1);
     // Inside a Windows library: named, not compared. No module at the address: the reason alone
     all = {load("e.zip", access, "", dump(0xC0000005u, 0x7FF900000010ull, 0x7FF700000000ull, 5)), load("f.zip", access, "", dump(0xC0000005u, 0x7FF900000010ull, 0x7FF700000000ull, 5)),
