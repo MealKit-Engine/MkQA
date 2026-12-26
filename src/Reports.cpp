@@ -417,12 +417,7 @@ std::string gameFolder(const std::string& name) {
 }
 
 std::string editorExe(const std::string& engineDirectory) {
-#if defined(_WIN32)
-    const char* exe = "MealKitEditor.exe";
-#else
-    const char* exe = "MealKitEditor";
-#endif
-    return builtFile(engineDirectory, "Editor", std::string("bin/") + exe);
+    return mkcontract::engineEditor(engineDirectory); // under its new or old name
 }
 
 std::vector<std::string> editorReplayArgs(const std::string& editor, const Project& project, const std::string& file) {

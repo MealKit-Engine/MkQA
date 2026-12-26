@@ -1,10 +1,10 @@
 # MkQA
 
-A QA tool for games made with the [MealKit engine](https://github.com/MealKit-Engine/MealKit). It shows a game's bug reports, crash reports and replays in one list and opens any of them in the MealKit editor, which plays the recording and pauses where the report was made. It also runs the project's scenario tests and the engine's multiplayer test, and turns a report into a scenario test.
+A QA tool for games made with the [MealKit engine](https://github.com/MealKit-Engine/MealKit). It shows a game's bug reports, crash reports and replays in one list and opens any of them in MkEditor, which plays the recording and pauses where the report was made. It also runs the project's scenario tests and the engine's multiplayer test, and turns a report into a scenario test.
 
 > **Beta (v0.x).** MealKit is under active development: APIs and file formats may change between versions, and projects are moved forward with the upgrade tool. Feedback and bug reports are welcome.
 
-C++20, SDL3 + Dear ImGui (the same framework as MkAudio and MealKit Manager). MIT license.
+C++20, SDL3 + Dear ImGui (the same framework as MkAudio and MkManager). MIT license.
 
 ## What it reads
 
@@ -24,7 +24,7 @@ The game writes these files into its per-game user folder (`%LOCALAPPDATA%\<proj
 - **The same crash** is one row with its count, shown as its newest report (**Group crashes**; a search looks at every report). On Windows the place comes from `crash.dmp`: the program and the offset in it, compared within one build. An abort, or a system without dumps, is compared by the log's last error line just before the crash. A crash inside a Windows library or a bare signal says too little and is never grouped.
 - **Detail**: the crash's reason and the other times it came, note, `info.txt` values, recording length and seed, screenshot, crash text, log with a line filter.
 - **Buttons**:
-  - **Open in Editor**: runs `<engine>\build\<os>\Editor\bin\MealKitEditor.exe --project <project> --replay <file>`. Double-clicking a list row does the same.
+  - **Open in Editor**: runs `<engine>\build\<os>\Editor\bin\MkEditor.exe --project <project> --replay <file>`. Double-clicking a list row does the same.
   - **Copy Info**: copies the report info as text for an issue tracker.
   - **Show File**: opens the folder that holds the file.
   - **Save as Scenario**: copies the recording to the project's `tests/<kind>_<name>.rec` and writes `tests/<kind>_<name>.scenario` that runs to the report's tick. The game's headless build then fills in one `==` check per top-level state value (`--update-expected`); keep the checks that show the bug.
@@ -46,7 +46,7 @@ Command line: `MkQA [--project <folder>] [--select <report name>] [--tests] [--l
 
 - It doesn't link the engine: it reads only the files a game writes and starts the editor, the game's headless build and `tools/mp_test.ps1` by command line.
 - The file formats copy the engine's (`core/Zip.cpp`, `game/InputRecord.cpp`, `game/BugReport.cpp`, `game/ProjectSettings.cpp`) and the test runs read its output lines (`SCENARIO ok/FAIL`, `PASS:`/`FAIL:`); when the engine changes one, `src/Reports.cpp` or `src/Tests.cpp` and their tests change with it.
-- The user folder and project lists come from [MealKit-Contract](https://github.com/MealKit-Engine/MealKit-Contract) (`third_party/mkcontract`). SDL and Dear ImGui stay at the same versions as MkAudio and MealKit Manager.
+- The user folder and project lists come from [MealKit-Contract](https://github.com/MealKit-Engine/MealKit-Contract) (`third_party/mkcontract`). SDL and Dear ImGui stay at the same versions as MkAudio and MkManager.
 - The look, widgets, strings and the suite language come from [MkKit](https://github.com/MealKit-Engine/MkKit) (`third_party/mkkit`, the same code as the other suite tools). Change them there and copy a tag in with its `tools/vendor.ps1`.
 - Every action is in one command table: Ctrl+P opens the command palette, F1 lists the shortcuts (click one to change it; kept in `shortcuts.txt` in the app's folder), and `--command <name>` / `--palette <text>` drive them from the command line.
 - Data is in `src/` (no window, under test: `build\windows\mkqa_tests.exe`), the screen in `tool/`. Screen text is English in `tr("...")` with Korean in `src/Strings.cpp`; the tests catch missing entries.

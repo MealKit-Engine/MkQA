@@ -358,7 +358,7 @@ void App::frame(double dt) {
         refreshScenarios();
     }
     pollJobs();
-    if (languageOverride.empty()) mkkit::followLanguage(); // MealKit Manager or another Mk tool changed the suite language
+    if (languageOverride.empty()) mkkit::followLanguage(); // MkManager or another Mk tool changed the suite language
     m_shell.frame([this](const char* query, const mkkit::Palette::Add& add) { paletteItems(query, add); });
     m_listFocused = false;
 

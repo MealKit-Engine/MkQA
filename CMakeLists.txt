@@ -1,5 +1,5 @@
-# MkQA: views a game's bug reports, crash reports and replays and opens them in the MealKit editor (SDL3 + Dear ImGui, same framework as
-# MkAudio and MealKit Manager). Doesn't link the engine: reads the files the game writes in its user folder (include/mkqa/Reports.h).
+# MkQA: views a game's bug reports, crash reports and replays and opens them in MkEditor (SDL3 + Dear ImGui, same framework as
+# MkAudio and MkManager). Doesn't link the engine: reads the files the game writes in its user folder (include/mkqa/Reports.h).
 #   build.bat                 (Windows: vcvars64 + Ninja, build\windows\bin\MkQA.exe, including tests)
 #   cmake -S . -B build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build/linux && ctest --test-dir build/linux   (build/<os>: windows, linux, macos)
 #   cmake --install build --prefix "%LOCALAPPDATA%\MealKit\tools\qa"   (the editor's [Tools] menu finds it there)
