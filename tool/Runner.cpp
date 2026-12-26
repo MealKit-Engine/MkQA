@@ -129,7 +129,8 @@ void Runner::run(Job& job) {
     };
     Limit limit(job.timeoutSeconds);
     int code = -1;
-    while (!SDL_WaitProcess(process, false, &code)) {
+    // Without a console window (background) SDL gives 0 as the exit code to the wait that sees the end; a wait after it gets the real one
+    while (!SDL_WaitProcess(process, false, nullptr)) {
         drain();
         if (limit.reached(m_stop, job)) {
             // With the programs it started: TerminateProcess ends only the one
@@ -144,6 +145,7 @@ void Runner::run(Job& job) {
         SDL_Delay(20);
     }
     drain();
+    SDL_WaitProcess(process, false, &code);
     job.exitCode = code;
     SDL_DestroyProcess(process);
 }
