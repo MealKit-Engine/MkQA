@@ -2,10 +2,10 @@
 
 // MkQA screen: docked panels - the game's reports and its scenario tests on the left (tabs), the chosen one on the right. Window/fonts/loop are in main.cpp.
 #include "Loader.h"
-#include "Runner.h"
 #include "mkqa/Reports.h"
 #include "mkqa/Tests.h"
 
+#include <mkkit/Jobs.h>
 #include <mkkit/ProjectIcons.h>
 #include <mkkit/Projects.h>
 #include <mkkit/Shell.h>
@@ -37,6 +37,7 @@ public:
     void init(const std::string& project, const std::string& select, const std::string& file, const std::string& userDir);
     void finishLoading(); // waits for the reports being read (--command, --frames)
     mkkit::Shell& shell() { return m_shell; } // command line --command, --palette
+    void showCrash(const std::string& report); // of MkQA itself, the last time it ran (mkkit/CrashNotice.h)
     void showTests() { m_selectTests = true; } // --tests
     bool wantsQuit() const { return m_quit; }  // the "Quit" command
     void frame(double dt);
@@ -81,12 +82,13 @@ private:
     void drawDetail();
     void drawDeletePopup();
     void openInEditor(const Report& report);
-    // Tests page: the project's scenario tests and mp_test (tool/Runner.h runs them one at a time)
+    // Tests page: the project's scenario tests and mp_test (mkkit/Jobs.h runs them one at a time)
     void drawTests();
     void drawTestDetail();
     void refreshScenarios();
     void runScenario(const std::string& file, bool updateExpected);
     void runMpTest();
+    std::string startRun(std::string label, std::vector<std::string> args, unsigned timeoutSeconds); // the run's own name
     void saveAsScenario(const Report& report);
     void pollJobs();
     void checkBuild(double dt); // is the build older than the code? (m_changedSource)
@@ -135,12 +137,13 @@ private:
     bool m_selectTests = false;                      // bring the Tests panel forward next frame
     std::vector<std::string> m_scenarios;            // full paths
     std::map<std::string, ScenarioResult> m_results; // by path
-    std::map<int, std::string> m_scenarioJobs;       // job id → scenario path
-    int m_mpJob = 0;
+    std::map<std::string, std::string> m_scenarioRuns; // name of the run (startRun) → scenario path
+    std::string m_mpRun;                             // the same for mp_test, "" when it isn't running
+    unsigned m_runs = 0;                             // started so far
     MpTestResult m_mp;
     int m_mpClients = 3, m_mpTicks = 900;
     std::string m_testSelected; // scenario path, "mp_test", or ""
-    Runner m_runner;
+    mkkit::Jobs m_jobs;
     struct BuildCheck {
         std::string project, changed;
     };

@@ -1,7 +1,7 @@
 #pragma once
 
 // What MkQA runs: a project's scenario tests and the engine's mp_test. No window/ImGui (tests/QaTests.cpp); the tool starts the
-// processes (tool/Runner.*). Connects to the engine only through command lines and their output (engine game/Scenario.h, tools/mp_test.ps1):
+// processes (mkkit/Jobs.h). Connects to the engine only through command lines and their output (engine game/Scenario.h, tools/mp_test.ps1):
 //   <game>_headless --test <project>/tests/<name>.scenario     → "SCENARIO FAIL <file>:<line> ..." lines, then "SCENARIO ok <file> checks=N"
 //                                                                or "SCENARIO FAIL <file> failed=K/N" (exit code 6)
 //   --update-expected on a file without checks writes one == check per top-level state value at the last tick
@@ -38,10 +38,12 @@ struct ScenarioResult {
     uint32_t failed = 0;
     std::vector<std::string> failures; // "SCENARIO FAIL <file>:<line> ..." lines without the prefix
     std::string output;                // the whole output
-    double seconds = 0.0;              // how long it ran (Runner::Job)
+    double seconds = 0.0;              // how long it ran
 };
 // From the process output and exit code. No SCENARIO line (crash, missing scene) is a failure with the output as the reason
 ScenarioResult parseScenarioOutput(const std::string& output, int exitCode);
+// The same for a finished run. timedOut: the limit in seconds when it was ended by it, else 0
+ScenarioResult scenarioResult(const std::string& output, int exitCode, double seconds, unsigned timedOut);
 std::vector<std::string> scenarioArgs(const std::string& headless, const std::string& scenario, bool updateExpected);
 // A run that takes longer hangs and is ended (seconds). mp_test ends its own games first, so its limit is only for when that fails
 inline constexpr unsigned kScenarioTimeout = 600;
@@ -73,6 +75,7 @@ TestCase testCase(const std::string& scenario, const ScenarioResult& result); //
 TestCase testCase(const MpTestResult& result);
 std::string junitXml(const std::string& suite, const std::vector<TestCase>& cases);
 MpTestResult parseMpTestOutput(const std::string& output, int exitCode);
+MpTestResult mpTestResult(const std::string& output, int exitCode, double seconds, unsigned timedOut); // like scenarioResult
 std::vector<std::string> mpTestArgs(const Project& project, uint32_t clients, uint32_t ticks);
 
 } // namespace mkqa
