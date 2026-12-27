@@ -563,7 +563,7 @@ void testScenarios(const fs::path& root) {
     CHECK(lastRecord(records, item, "0.1 a") && lastRecord(records, item, "0.1 a")->who == "lee" && !lastRecord(records, item, "0.3"));
 }
 
-void testRunner(const fs::path& root) {
+void testRunner([[maybe_unused]] const fs::path& root) {
     CHECK(firstDifference("0 a\n1 b\n2 c\n", "0 a\n1 b\n") == -1 && firstDifference("0 a\n1 b\n", "0 a\n1 c\n") == 1 && firstDifference("", "0 a\n") == -1);
     const std::vector<uint8_t> rec = randomRecording({5, 2, 100, ""});
     const Recording header = readRecording(rec);
@@ -881,8 +881,9 @@ void testTranslations() {
 } // namespace
 
 int main() {
-    const fs::path root = fs::temp_directory_path() / "mkqa_tests";
     std::error_code ec;
+    // The real name of the folder, as projects report theirs: the temp folder can be a link (macOS) or a short name (RUNNER~1)
+    const fs::path root = fs::weakly_canonical(fs::temp_directory_path(), ec) / "mkqa_tests";
     fs::remove_all(root, ec);
     fs::create_directories(root);
     testRecording();
