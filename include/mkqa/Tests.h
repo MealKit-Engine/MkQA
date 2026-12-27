@@ -23,6 +23,11 @@ std::string builtFile(const std::string& root, const std::string& config, const 
 std::string headlessExe(const Project& project);
 std::string gameExe(const Project& project);
 
+// A source file of the game or of its engine that changed after exe was built ("" if none): the tests would run the old code. Compared with
+// the build tree's .ninja_log, which every build rewrites, so a build clears it even when the exe didn't have to be linked again. A build that
+// failed counts as one too
+std::string newerSource(const Project& project, const std::string& exe);
+
 // <project>/tests/*.scenario, by name
 std::vector<std::string> listScenarios(const Project& project);
 
@@ -33,6 +38,7 @@ struct ScenarioResult {
     uint32_t failed = 0;
     std::vector<std::string> failures; // "SCENARIO FAIL <file>:<line> ..." lines without the prefix
     std::string output;                // the whole output
+    double seconds = 0.0;              // how long it ran (Runner::Job)
 };
 // From the process output and exit code. No SCENARIO line (crash, missing scene) is a failure with the output as the reason
 ScenarioResult parseScenarioOutput(const std::string& output, int exitCode);
@@ -51,16 +57,20 @@ struct MpTestResult {
     bool passed = false;
     std::string line;   // the PASS/FAIL line
     std::string output;
+    double seconds = 0.0;
 };
 
-// The results as a JUnit XML file, which CI services show test by test (MkQA --run-tests --junit <file>)
+// The results as a JUnit XML file, which CI services show test by test (MkQA --run-tests --junit <file>, [Export Results...])
 struct TestCase {
     std::string name; // scenario file name without extension, "mp_test"
     bool passed = false;
     double seconds = 0.0;
     std::string message; // why it failed
     std::string output;
+    bool skipped = false; // not run
 };
+TestCase testCase(const std::string& scenario, const ScenarioResult& result); // scenario: its path
+TestCase testCase(const MpTestResult& result);
 std::string junitXml(const std::string& suite, const std::vector<TestCase>& cases);
 MpTestResult parseMpTestOutput(const std::string& output, int exitCode);
 std::vector<std::string> mpTestArgs(const Project& project, uint32_t clients, uint32_t ticks);

@@ -1,10 +1,11 @@
 // MkQA executable: SDL3 window + SDL_Renderer + Dear ImGui (same framework as MkAudio/Manager). The actual screen is App.
-//   MkQA [--project <MealKit project folder>] [--select <report name>] [--lang ko|en] [--tests] [--frames N --capture <png>]
-//   MkQA --list [--project <folder>]   prints the game's reports and replays without a window (for tests/scripts)
+//   MkQA [--project <MealKit project folder>] [--select <report name>] [--file <.rec or report .zip>] [--lang ko|en] [--tests]
+//        [--frames N --capture <png>]   --file: relative to the project's assets/ or folder, or a full path; it doesn't have to be one of the game's own
+//   MkQA --list [--project <folder>] [--file <file>]   prints the game's reports and replays without a window (for tests/scripts); with --file only that file
 //   MkQA --run-tests [--project <folder>] [--mp-test] [--junit <file.xml>] [--timeout <seconds>]   runs tests/*.scenario (and mp_test)
 //        without a window, exit code 1 on a failure; --junit also writes the results for a CI service; a run over the time limit is
 //        ended and fails (default 600 s for a scenario)
-//   MkQA --make-scenario <report name> [--project <folder>]   tests/<kind>_<name>.scenario from a report's recording, checks filled
+//   MkQA --make-scenario <report name or file> [--project <folder>]   tests/<kind>_<name>.scenario from a report's recording, checks filled
 //   MkQA --version
 #include "App.h"
 #include "Strings.h"
@@ -37,6 +38,12 @@ bool openProject(const std::string& projectArg, mkqa::Project& project) {
     return false;
 }
 
+// The tests run what was built last
+void warnOldBuild(const mkqa::Project& project, const std::string& exe) {
+    const std::string changed = mkqa::newerSource(project, exe);
+    if (!changed.empty()) std::printf("warning: the build is older than the code (%s changed): this runs the old game. Build it again\n", changed.c_str());
+}
+
 // One command line, waiting for it
 mkqa::tool::Runner::Job runNow(std::vector<std::string> args, unsigned timeoutSeconds) {
     mkqa::tool::Runner runner;
@@ -56,31 +63,28 @@ int runTests(const std::string& projectArg, bool mpTest, const std::string& juni
         std::printf("Build the game first: no %s_headless in %s/build/<os>/Release/bin\n", project.name.c_str(), mkqa::buildRoot(project).c_str());
         return 1;
     }
+    warnOldBuild(project, headless);
     int failed = 0;
     std::vector<mkqa::TestCase> cases;
     for (const std::string& file : mkqa::listScenarios(project)) {
-        const Uint64 begin = SDL_GetTicks();
         const mkqa::tool::Runner::Job job = runNow(mkqa::scenarioArgs(headless, file, false), timeout ? timeout : mkqa::kScenarioTimeout);
         mkqa::ScenarioResult r = mkqa::parseScenarioOutput(job.output, job.exitCode);
+        r.seconds = job.seconds;
         if (job.timedOut) r.state = mkqa::ScenarioResult::State::Failed, r.failures.insert(r.failures.begin(), mkqa::timeoutMessage(job.timeoutSeconds));
         const bool ok = r.state == mkqa::ScenarioResult::State::Passed;
         failed += !ok;
         std::printf("%s %s checks=%u\n", ok ? "ok  " : "FAIL", file.c_str(), r.checks);
-        mkqa::TestCase test{mkcontract::utf8Of(mkcontract::pathOf(file).stem()), ok, static_cast<double>(SDL_GetTicks() - begin) * 0.001, {}, r.output};
-        for (const std::string& line : r.failures) {
-            std::printf("     %s\n", line.c_str());
-            test.message += (test.message.empty() ? "" : "\n") + line;
-        }
-        cases.push_back(std::move(test));
+        for (const std::string& line : r.failures) std::printf("     %s\n", line.c_str());
+        cases.push_back(mkqa::testCase(file, r));
     }
     if (mpTest) {
-        const Uint64 begin = SDL_GetTicks();
         const mkqa::tool::Runner::Job job = runNow(mkqa::mpTestArgs(project, 3, 900), timeout ? timeout : mkqa::mpTestTimeout(3, 900));
         mkqa::MpTestResult r = mkqa::parseMpTestOutput(job.output, job.exitCode);
+        r.seconds = job.seconds;
         if (job.timedOut) r.passed = false, r.line = "FAIL: " + mkqa::timeoutMessage(job.timeoutSeconds);
         failed += !r.passed;
         std::printf("mp_test %s\n", r.line.c_str());
-        cases.push_back({"mp_test", r.passed, static_cast<double>(SDL_GetTicks() - begin) * 0.001, r.line, r.output});
+        cases.push_back(mkqa::testCase(r));
     }
     if (!junit.empty() && !mkcontract::writeFile(junit, mkqa::junitXml(project.name.empty() ? "MealKitGame" : project.name, cases))) {
         std::printf("Cannot write %s\n", junit.c_str());
@@ -94,13 +98,18 @@ int makeScenario(const std::string& projectArg, const std::string& name) {
     mkqa::Project project;
     if (!openProject(projectArg, project)) return 1;
     const std::string headless = mkqa::headlessExe(project);
-    for (const mkqa::Entry& e : mkqa::listEntries(mkqa::gameFolder(project.name))) {
-        if (e.name != name) continue;
+    std::vector<mkqa::Entry> entries = mkqa::listEntries(mkqa::gameFolder(project.name));
+    std::erase_if(entries, [&](const mkqa::Entry& e) { return e.name != name; });
+    mkqa::Entry file;
+    std::string fileError;
+    if (entries.empty() && mkqa::fileEntry(mkqa::resolveFile(project, name), file, fileError)) entries.push_back(file);
+    for (const mkqa::Entry& e : entries) {
         mkqa::Report report;
         mkqa::loadReport(e, report);
         std::string path, error;
         if (headless.empty()) error = "the game's headless executable isn't built";
         else if (mkqa::writeScenarioFromReport(report, project, path, error)) {
+            warnOldBuild(project, headless);
             const mkqa::tool::Runner::Job job = runNow(mkqa::scenarioArgs(headless, path, true), mkqa::kScenarioTimeout);
             const mkqa::ScenarioResult r = mkqa::parseScenarioOutput(job.output, job.exitCode);
             std::printf("%s %s checks=%u\n", r.state == mkqa::ScenarioResult::State::Passed ? "saved" : "FAIL", path.c_str(), r.checks);
@@ -114,7 +123,7 @@ int makeScenario(const std::string& projectArg, const std::string& name) {
 }
 
 // --list: the project's (else the most recent project's) game folder
-int printList(const std::string& projectArg) {
+int printList(const std::string& projectArg, const std::string& file) {
     std::string directory = projectArg;
     if (directory.empty()) {
         const std::vector<std::string> recent = mkcontract::recentProjects();
@@ -128,7 +137,17 @@ int printList(const std::string& projectArg) {
     const std::string folder = mkqa::gameFolder(project.name);
     std::printf("game: %s %s\n", project.name.c_str(), folder.c_str());
     std::vector<mkqa::Report> reports;
-    for (const mkqa::Entry& e : mkqa::listEntries(folder)) mkqa::loadReport(e, reports.emplace_back());
+    std::vector<mkqa::Entry> entries;
+    if (file.empty()) {
+        entries = mkqa::listEntries(folder);
+    } else {
+        std::string error;
+        if (!mkqa::fileEntry(mkqa::resolveFile(project, file), entries.emplace_back(), error)) {
+            std::printf("Cannot open %s: %s\n", file.c_str(), error.c_str());
+            return 1;
+        }
+    }
+    for (const mkqa::Entry& e : entries) mkqa::loadReport(e, reports.emplace_back());
     for (size_t i = 0; i < reports.size(); ++i) {
         const mkqa::Report& r = reports[i];
         const mkqa::Entry& e = r.entry;
@@ -150,11 +169,12 @@ int main(int argc, char** argv) {
     std::string project;
     mkkit::CommonArgs common; // --frames, --capture, --lang, --select (mkkit/AppFrame.h)
     bool list = false, runTestsArg = false, mpTest = false, testsPage = false;
-    std::string makeScenarioArg, junit;
+    std::string makeScenarioArg, junit, file;
     unsigned timeout = 0; // 0: the defaults
     for (int i = 1; i < argc; ++i) {
         if (common.take(i, argc, argv)) continue;
         if (std::strcmp(argv[i], "--project") == 0 && i + 1 < argc) project = argv[++i];
+        else if (std::strcmp(argv[i], "--file") == 0 && i + 1 < argc) file = argv[++i];
         else if (std::strcmp(argv[i], "--list") == 0) list = true;
         else if (std::strcmp(argv[i], "--run-tests") == 0) runTestsArg = true;
         else if (std::strcmp(argv[i], "--junit") == 0 && i + 1 < argc) junit = argv[++i];
@@ -167,7 +187,8 @@ int main(int argc, char** argv) {
             return 0;
         }
     }
-    if (list) return printList(project);
+    if (project.empty() && !file.empty()) project = mkqa::projectAbove(file);
+    if (list) return printList(project, file);
     if (runTestsArg) return runTests(project, mpTest, junit, timeout);
     if (!makeScenarioArg.empty()) return makeScenario(project, makeScenarioArg);
 
@@ -178,7 +199,8 @@ int main(int argc, char** argv) {
         app.iconFont = host.iconFont;
         app.renderer = host.renderer;
         app.languageOverride = common.lang;
-        app.init(project, common.select, common.userDir("MealKit QA"));
+        app.init(project, common.select, file, common.userDir("MealKit QA"));
+        if (!common.commands.empty()) app.finishLoading(); // they act on the picked report
         app.shell().commandLine(common.commands, common.palette ? common.palette->c_str() : nullptr);
         if (testsPage) app.showTests();
     };

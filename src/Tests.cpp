@@ -38,7 +38,7 @@ bool startsWith(const std::string& s, const char* prefix) { return s.rfind(prefi
 } // namespace
 
 std::string builtFile(const std::string& root, const std::string& config, const std::string& relative) {
-    for (const fs::path tree : {mkcontract::pathOf(root) / "build" / kBuildOs / config, mkcontract::pathOf(root) / "build" / config}) {
+    for (const fs::path& tree : {mkcontract::pathOf(root) / "build" / kBuildOs / config, mkcontract::pathOf(root) / "build" / config}) {
         const std::string path = mkcontract::utf8Of(tree / mkcontract::pathOf(relative));
         if (mkcontract::pathExists(path)) return path;
     }
@@ -58,6 +58,48 @@ std::string buildRoot(const Project& project) {
 
 std::string headlessExe(const Project& project) { return releaseBin(project, projectName(project) + "_headless" + kExe); }
 std::string gameExe(const Project& project) { return releaseBin(project, projectName(project) + kExe); }
+
+std::string newerSource(const Project& project, const std::string& exe) {
+    std::error_code ec;
+    const fs::path exePath = mkcontract::pathOf(exe);
+    fs::file_time_type built = fs::last_write_time(exePath, ec);
+    if (ec) return {};
+    const fs::file_time_type log = fs::last_write_time(exePath.parent_path().parent_path() / ".ninja_log", ec);
+    if (!ec) built = std::max(built, log);
+    const auto newer = [&](const fs::path& p) {
+        std::error_code failed;
+        const fs::file_time_type t = fs::last_write_time(p, failed);
+        return !failed && t > built;
+    };
+    // The first newer file under the folders (the editor looks at the same ones: Editor::startEngineCheck, GameModuleHost::olderThanSources)
+    const auto look = [&](const fs::path& root, std::initializer_list<const char*> files, std::initializer_list<const char*> folders) -> std::string {
+        for (const char* file : files)
+            if (newer(root / file)) return mkcontract::utf8Of(root / file);
+        for (const char* folder : folders) {
+            std::error_code walk;
+            constexpr auto options = fs::directory_options::skip_permission_denied | fs::directory_options::follow_directory_symlink;
+            for (fs::recursive_directory_iterator it(root / folder, options, walk), end; !walk && it != end; it.increment(walk)) {
+                const fs::path name = it->path().filename();
+                std::error_code ignored;
+                if (it->is_directory(ignored)) {
+                    if (name == ".git" || name == "build" || name == "tests") it.disable_recursion_pending();
+                    continue;
+                }
+                const fs::path ext = name.extension();
+                const bool code = ext == ".h" || ext == ".hpp" || ext == ".cpp" || ext == ".inl" || ext == ".cmake" || name == "CMakeLists.txt" || name == "module.txt";
+                if (code && newer(it->path())) return mkcontract::utf8Of(it->path());
+            }
+        }
+        return {};
+    };
+    const std::string own = look(mkcontract::pathOf(project.directory), {"CMakeLists.txt"}, {"source", "sim", "view", "app", "modules"});
+    if (!own.empty()) return own;
+    // The engine is compiled into the game too. A sample has no engine line: its engine is the build root. An installed engine isn't edited
+    fs::path engine = mkcontract::pathOf(project.engine);
+    if (!fs::exists(engine / "engine", ec)) engine = mkcontract::pathOf(buildRoot(project));
+    if (!fs::exists(engine / "engine", ec) || fs::exists(engine / "INSTALLED", ec)) return {};
+    return look(engine, {"VERSION", "modules.lock", "CMakeLists.txt"}, {"engine", "modules", "cmake"});
+}
 
 std::vector<std::string> listScenarios(const Project& project) {
     std::vector<std::string> out;
@@ -119,7 +161,8 @@ bool writeScenarioFromReport(const Report& report, const Project& project, std::
         bytes.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
     } else {
         std::vector<ZipEntry> entries;
-        if (!readZip(report.entry.path, entries, error)) return false;
+        bool repacked = false;
+        if (!readReportFiles(report.entry.path, entries, repacked, error)) return false;
         for (ZipEntry& e : entries)
             if (e.name == "replay.rec") bytes = std::move(e.data);
     }
@@ -194,16 +237,29 @@ std::string secondsText(double seconds) {
 
 } // namespace
 
+TestCase testCase(const std::string& scenario, const ScenarioResult& r) {
+    TestCase c;
+    c.name = mkcontract::utf8Of(mkcontract::pathOf(scenario).stem());
+    c.passed = r.state == ScenarioResult::State::Passed;
+    c.skipped = r.state == ScenarioResult::State::NotRun || r.state == ScenarioResult::State::Running;
+    c.seconds = r.seconds;
+    for (const std::string& line : r.failures) c.message += (c.message.empty() ? "" : "\n") + line;
+    c.output = r.output;
+    return c;
+}
+
+TestCase testCase(const MpTestResult& r) { return {.name = "mp_test", .passed = r.passed, .seconds = r.seconds, .message = r.line, .output = r.output, .skipped = !r.done}; }
+
 std::string junitXml(const std::string& suite, const std::vector<TestCase>& cases) {
-    size_t failed = 0;
+    size_t failed = 0, skipped = 0;
     double seconds = 0.0;
-    for (const TestCase& c : cases) failed += !c.passed, seconds += c.seconds;
+    for (const TestCase& c : cases) failed += !c.passed && !c.skipped, skipped += c.skipped, seconds += c.seconds;
     std::string out = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites>\n  <testsuite name=\"" + xml(suite) + "\" tests=\"" + std::to_string(cases.size()) +
-                      "\" failures=\"" + std::to_string(failed) + "\" time=\"" + secondsText(seconds) + "\">\n";
+                      "\" failures=\"" + std::to_string(failed) + (skipped ? "\" skipped=\"" + std::to_string(skipped) : std::string()) + "\" time=\"" + secondsText(seconds) + "\">\n";
     for (const TestCase& c : cases) {
         out += "    <testcase classname=\"" + xml(suite) + "\" name=\"" + xml(c.name) + "\" time=\"" + secondsText(c.seconds) + "\"";
-        if (c.passed) {
-            out += "/>\n";
+        if (c.passed || c.skipped) {
+            out += c.passed ? "/>\n" : "><skipped/></testcase>\n";
             continue;
         }
         out += ">\n      <failure message=\"" + xml(c.message.substr(0, c.message.find('\n'))) + "\">" + xml(c.message) + "</failure>\n";

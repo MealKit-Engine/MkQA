@@ -96,6 +96,13 @@ constexpr mkkit::Translation kKorean[] = {
     {"Quit", "끝내기"},
     {"Search", "검색"},
     {"Pick a report to see it here.", "리포트를 고르면 여기에 나와요."},
+    {"Cannot open %s: %s", "%s을(를) 열 수 없어요: %s"},
+    {"Reading the report...", "리포트를 읽는 중..."},
+    {"Export Results...", "결과 내보내기..."},
+    {"Writes the results as a JUnit XML file, which CI services and test tools read", "결과를 CI 서비스와 테스트 도구가 읽는 JUnit XML 파일로 저장해요"},
+    {"Saved the results to %s", "결과를 %s에 저장했어요"},
+    {"Cannot write %s", "%s에 쓸 수 없어요"},
+    {"The build is older than the code (%s changed): the tests run the old game. Build it again.", "빌드가 코드보다 오래됐어요(%s이(가) 바뀜). 테스트가 예전 게임으로 돌아가니 다시 빌드하세요."},
     {"Running tests (%u left)", "테스트 실행 중 (%u개 남음)"},
 };
 

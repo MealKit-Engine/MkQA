@@ -73,7 +73,9 @@ void Runner::loop() {
             m_running = true;
             m_stop = false;
         }
+        const auto begin = std::chrono::steady_clock::now();
         run(job);
+        job.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
         std::lock_guard<std::mutex> lock(m_mutex);
         m_running = false;
         m_finished.push_back(std::move(job));
