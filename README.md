@@ -8,7 +8,7 @@ C++20, SDL3 + Dear ImGui (the same framework as MkAudio and MkManager). MIT lice
 
 ## What it reads
 
-The game writes these files into its per-game user folder (`%LOCALAPPDATA%\<project name>` on Windows). MkQA only reads them and does not link the engine.
+The game writes these files into its per-game user folder (`%LOCALAPPDATA%\<project name>` on Windows). MkQA only reads them and does not link the engine. A report that was packed again by another program (compressed, or inside a folder) is read too.
 
 | Folder | File | Made by |
 |---|---|---|
@@ -20,16 +20,16 @@ The game writes these files into its per-game user folder (`%LOCALAPPDATA%\<proj
 
 - **Project**: the one from `--project`; without it, a start screen with the suite's recent projects (the shared MealKit user folder, read with [mkcontract](https://github.com/MealKit-Engine/MealKit-Contract)) and [Open folder...]. The project menu at the right of the menu bar switches projects and opens this one in the editor or another tool. A project opened here joins the recent list.
 - **Status bar**: failed tests, the selected file, and how many reports and tests there are.
-- **List**: newest first, with filters for kind and a search over note, scene and versions. New reports appear while the game runs.
+- **List**: newest first, with filters for kind and a search over note, scene and versions. New reports appear while the game runs. Reports are read in the background, so the window never waits for a big one or a slow disk.
 - **The same crash** is one row with its count, shown as its newest report (**Group crashes**; a search looks at every report). On Windows the place comes from `crash.dmp`: the program and the offset in it, compared within one build. An abort, or a system without dumps, is compared by the log's last error line just before the crash. A crash inside a Windows library or a bare signal says too little and is never grouped.
 - **Detail**: the crash's reason and the other times it came, note, `info.txt` values, recording length and seed, screenshot, crash text, log with a line filter.
 - **Buttons**:
-  - **Open in Editor**: runs `<engine>\build\<os>\Editor\bin\MkEditor.exe --project <project> --replay <file>`. Double-clicking a list row does the same.
+  - **Open in Editor**: runs `<engine>\build\<os>\Editor\bin\MkEditor.exe --project <project> --replay <file>`. Double-clicking a list row does the same. The engine reads only the zips it wrote, so the editor gets a copy (in the temp folder) of a report that was packed again.
   - **Copy Info**: copies the report info as text for an issue tracker.
   - **Show File**: opens the folder that holds the file.
   - **Save as Scenario**: copies the recording to the project's `tests/<kind>_<name>.rec` and writes `tests/<kind>_<name>.scenario` that runs to the report's tick. The game's headless build then fills in one `==` check per top-level state value (`--update-expected`); keep the checks that show the bug.
   - **Delete**: removes the file.
-- **Tests page**: the project's `tests/*.scenario` with **Run All**, run one (double-click), **Update Expected**, the failed checks, the file and the output. **Run mp_test** runs the engine's `tools/mp_test.ps1` headless with the chosen clients and ticks. Both need the game's Release build (`build\<os>\Release\bin\<name>_headless.exe`, `<name>.exe`; for the engine's reference samples, the engine's build folder).
+- **Tests page**: the project's `tests/*.scenario` with **Run All**, run one (double-click), **Update Expected**, the failed checks, the file and the output. **Export Results...** writes the results as a JUnit XML file (a test that did not run is marked skipped). When the game's or the engine's code changed after the last build, the page says so and names a changed file: the tests would run the old game. **Run mp_test** runs the engine's `tools/mp_test.ps1` headless with the chosen clients and ticks. Both need the game's Release build (`build\<os>\Release\bin\<name>_headless.exe`, `<name>.exe`; for the engine's reference samples, the engine's build folder).
 
 ## Build
 
@@ -40,7 +40,7 @@ build.bat install    :: also copy to %LOCALAPPDATA%\MealKit\tools\qa (the editor
 
 Other systems: `cmake -S . -B build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build/linux && ctest --test-dir build/linux` (`build/<os>`: `linux`, `macos`).
 
-Command line: `MkQA [--project <folder>] [--select <report name>] [--tests] [--lang ko|en]`. Without a window: `--list` prints the reports (with each crash's reason and how often it came), `--run-tests [--mp-test] [--junit <file.xml>] [--timeout <seconds>]` runs the scenarios (and mp_test), exits with 1 on a failure and can write the results as JUnit XML for a CI service (a scenario that takes longer than 600 s, or the given time, is ended and fails), `--make-scenario <report name>` does Save as Scenario.
+Command line: `MkQA [--project <folder>] [--select <report name>] [--file <file>] [--tests] [--lang ko|en]`. `--file` shows one recording (`.rec`) or report (`.zip`) from anywhere: relative to the project's `assets/` or to the project, or a full path; without `--project` the project is the one the file is in. Without a window: `--list` prints the reports (with each crash's reason and how often it came; with `--file` only that file), `--run-tests [--mp-test] [--junit <file.xml>] [--timeout <seconds>]` runs the scenarios (and mp_test), exits with 1 on a failure and can write the results as JUnit XML for a CI service (a scenario that takes longer than 600 s, or the given time, is ended and fails; an old build gives a warning), `--make-scenario <report name or file>` does Save as Scenario.
 
 ## Working on it
 
@@ -58,6 +58,7 @@ Command line: `MkQA [--project <folder>] [--select <report name>] [--tests] [--l
 |---|---|---|
 | `third_party/SDL` | SDL 3 | zlib |
 | `third_party/imgui` | Dear ImGui (docking) | MIT |
+| `third_party/stb` | stb_image (its deflate reader) | MIT or public domain |
 | `third_party/mkcontract` | MealKit tool contract library | MIT |
 | `third_party/mkkit` | MealKit tool kit (theme, widgets, strings) | MIT |
 | `third_party/fluent-icons` | Fluent UI System Icons (icon font) | MIT |

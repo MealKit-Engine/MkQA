@@ -20,6 +20,7 @@
 #include <imgui_internal.h> // DockBuilder
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -30,7 +31,7 @@ namespace form = mktool::form;
 namespace {
 
 constexpr double kScanSeconds = 2.0; // new reports appear while the game runs
-constexpr Uint64 kLoadMilliseconds = 8; // per frame, so the window answers while a long list loads
+constexpr double kBuildCheckSeconds = 5.0;
 // Glyphs from engine docs/TOOL_DESIGN.md section 2 (Fluent UI System Icons, names in comments)
 constexpr const char* kIconFolderOpen = "\xEF\x90\xAE"; // folder_open show in Explorer
 constexpr const char* kIconLaunch = "\xEF\x96\x82";     // open open in its program
@@ -166,6 +167,7 @@ void App::buildCommands(const std::string& userDir) {
          .section = trn("Tests")},
         {.name = trn("Run All"), .enabled = [this] { return !m_scenarios.empty(); }, .run = [this] { runAll(); }, .section = trn("Tests")},
         {.name = trn("Stop"), .enabled = [this] { return m_runner.busy(); }, .run = [this] { stopRuns(); }, .section = trn("Tests")},
+        {.name = trn("Export Results..."), .enabled = [this] { return hasResults(); }, .run = [this] { exportResults(); }, .section = trn("Tests")},
         {.name = trn("Update Expected"), .enabled = [scenario, idle] { return scenario() && idle(); },
          .run = [this] { runScenario(m_testSelected, true); }, .section = trn("Tests")},
         {.name = trn("Run mp_test"), .enabled = [project, this] { return project() && m_mpJob == 0; }, .run = [this] { runMpTest(); },
@@ -226,11 +228,12 @@ void App::stopRuns() {
     m_mpJob = 0;
 }
 
-void App::init(const std::string& project, const std::string& select, const std::string& userDir) {
+void App::init(const std::string& project, const std::string& select, const std::string& file, const std::string& userDir) {
     buildCommands(userDir);
     mkkit::loadLanguage();
     if (!languageOverride.empty()) setLanguage(languageOverride);
     m_selectName = select;
+    m_fileArg = file;
     m_remember = !userDir.empty();
     m_icons.setRenderer(renderer);
     m_picker.icon = [this](const mkcontract::ProjectInfo& p) { return m_icons.get(p); };
@@ -288,6 +291,10 @@ bool App::useProject(const std::string& directory) {
     if (m_remember && m_info.valid) mkcontract::addRecentProject(p.directory);
     m_known = mkcontract::knownProjects(20);
     m_folder = gameFolder(m_project.name);
+    m_changedSource.clear();
+    m_sinceBuildCheck = kBuildCheckSeconds;
+    m_file.reset();
+    openFile();
     m_listKey.clear();
     m_reports.clear();
     m_same.clear();
@@ -302,7 +309,16 @@ bool App::useProject(const std::string& directory) {
 
 void App::refresh() {
     m_sinceScan = 0.0;
-    const std::vector<Entry> entries = listEntries(m_folder);
+    std::vector<Entry> entries = listEntries(m_folder);
+    if (m_file) {
+        if (mkcontract::pathExists(m_file->path)) {
+            const auto same = std::find_if(entries.begin(), entries.end(), [this](const Entry& e) { return mkcontract::sameDirectory(e.path, m_file->path); });
+            if (same == entries.end()) entries.insert(entries.begin(), *m_file);
+            else m_file->path = same->path; // as the list writes it
+        } else {
+            m_file.reset(); // deleted
+        }
+    }
     const std::string key = listKey(entries);
     if (key == m_listKey) return;
     const std::string selectedPath = m_selected >= 0 ? m_reports[static_cast<size_t>(m_selected)].entry.path : std::string();
@@ -310,15 +326,22 @@ void App::refresh() {
     m_listKey = key;
     m_same = crashGroups(m_reports);
     std::vector<bool> wasKept;
-    for (const Report& r : m_reports) wasKept.push_back(r.loaded);
+    std::vector<Entry> toLoad;
+    m_byPath.clear();
+    for (size_t i = 0; i < m_reports.size(); ++i) {
+        wasKept.push_back(m_reports[i].loaded);
+        if (!m_reports[i].loaded) toLoad.push_back(m_reports[i].entry);
+        m_byPath[m_reports[i].entry.path] = i;
+    }
     m_loading = true;
-    m_loadNext = 0;
-    loadReports();
+    m_loader.load(std::move(toLoad));
     int index = -1;
     for (size_t i = 0; i < m_reports.size(); ++i) {
         const Entry& e = m_reports[i].entry;
         if ((!selectedPath.empty() && e.path == selectedPath) || (!m_selectName.empty() && e.name == m_selectName)) index = static_cast<int>(i);
     }
+    if (m_selectFile && m_file && m_byPath.count(m_file->path)) index = static_cast<int>(m_byPath[m_file->path]);
+    m_selectFile = false;
     m_selectName.clear();
     if (index < 0 && !m_reports.empty()) index = 0;
     if (index >= 0 && m_reports[static_cast<size_t>(index)].entry.path == selectedPath && wasKept[static_cast<size_t>(index)]) {
@@ -329,16 +352,37 @@ void App::refresh() {
     select(index);
 }
 
-void App::loadReports() {
-    if (!m_loading) return;
-    const Uint64 end = SDL_GetTicks() + kLoadMilliseconds;
-    for (; m_loadNext < m_reports.size(); ++m_loadNext) {
-        Report& r = m_reports[m_loadNext];
-        if (r.loaded) continue;
-        if (m_remember && SDL_GetTicks() >= end) return; // a --frames run shows the whole list at once
-        loadReport(Entry(r.entry), r); // a broken one stays in the list with its error
-        r.screenshot = std::vector<uint8_t>(); // megabytes each: select() reads the picked one's again
+void App::openFile() {
+    if (m_fileArg.empty()) return;
+    const std::string arg = std::exchange(m_fileArg, {});
+    const std::string path = resolveFile(m_project, arg);
+    std::string error = "no such file";
+    Entry entry;
+    if (!path.empty() && fileEntry(path, entry, error)) m_file = entry, m_selectFile = true;
+    else setStatus(trf("Cannot open %s: %s", arg.c_str(), error.c_str()), true);
+}
+
+void App::finishLoading() {
+    m_loader.wait();
+    takeLoaded();
+}
+
+void App::takeLoaded() {
+    for (Loader::Loaded& loaded : m_loader.takeLoaded()) {
+        const auto it = m_byPath.find(loaded.report.entry.path);
+        if (it == m_byPath.end() || m_reports[it->second].entry.bytes != loaded.report.entry.bytes) continue; // another project, or the file grew
+        Report& r = m_reports[it->second];
+        r = std::move(loaded.report); // a broken one stays in the list with its error
+        if (!loaded.picked || static_cast<int>(it->second) != m_selected) continue;
+        m_shotWaiting = false;
+        if (loaded.screenshot && !m_shot) {
+            m_shot = SDL_CreateTextureFromSurface(renderer, loaded.screenshot.get());
+            m_shotW = static_cast<float>(loaded.screenshot->w);
+            m_shotH = static_cast<float>(loaded.screenshot->h);
+        }
+        if (std::exchange(m_openWhenLoaded, {}) == r.entry.path) openInEditor(r);
     }
+    if (!m_loading || m_loader.busy()) return;
     m_loading = false;
     m_same = crashGroups(m_reports);
 }
@@ -348,40 +392,34 @@ void App::select(int index) {
     m_selected = index;
     if (m_shot) SDL_DestroyTexture(m_shot);
     m_shot = nullptr;
+    m_shotWaiting = false;
+    m_openWhenLoaded.clear();
     m_logFilter[0] = 0;
     if (index < 0 || !renderer) return;
-    Report& r = m_reports[static_cast<size_t>(index)];
-    Report full;
-    loadReport(r.entry, full);
-    const std::vector<uint8_t> screenshot = std::move(full.screenshot);
-    full.screenshot = std::vector<uint8_t>();
-    if (!r.loaded) r = std::move(full);
-    if (screenshot.empty()) return;
-    SDL_IOStream* io = SDL_IOFromConstMem(screenshot.data(), screenshot.size());
-    if (SDL_Surface* surface = io ? SDL_LoadPNG_IO(io, true) : nullptr) {
-        m_shot = SDL_CreateTextureFromSurface(renderer, surface);
-        m_shotW = static_cast<float>(surface->w);
-        m_shotH = static_cast<float>(surface->h);
-        SDL_DestroySurface(surface);
-    }
+    m_shotWaiting = true;
+    m_loader.pick(m_reports[static_cast<size_t>(index)].entry);
 }
 
 void App::setStatus(const std::string& text, bool error) { m_notices.add(text, error); }
 
 void App::frame(double dt) {
-    std::string picked;
+    std::string picked, exported;
     {
         std::lock_guard<std::mutex> lock(m_dialogMutex);
         picked.swap(m_dialogResult);
+        exported.swap(m_exportPath);
     }
+    if (!exported.empty()) writeResults(exported);
     if (!picked.empty()) useProject(picked);
     m_sinceScan += dt;
     if (m_sinceScan >= kScanSeconds && m_project.valid) {
         refresh();
         refreshScenarios();
     }
-    loadReports();
+    if (m_remember) takeLoaded();
+    else finishLoading(); // a --frames run shows the whole list at once
     pollJobs();
+    checkBuild(dt);
     if (languageOverride.empty()) mkkit::followLanguage(); // MkManager or another Mk tool changed the suite language
     m_shell.frame([this](const char* query, const mkkit::Palette::Add& add) { paletteItems(query, add); });
     m_listFocused = false;
@@ -444,7 +482,7 @@ void App::drawMenu() {
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu(tr("Tests"))) {
-        for (const char* name : {"Run", "Run All", "Stop", "Update Expected", "Run mp_test"}) c.menuItem(name);
+        for (const char* name : {"Run", "Run All", "Stop", "Update Expected", "Run mp_test", "Export Results..."}) c.menuItem(name);
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu(tr("View"))) {
@@ -625,7 +663,8 @@ void App::drawList() {
                                                          .tooltip = !r.error.empty() ? r.error.c_str() : !r.crashSite.empty() ? r.crashSite.c_str() : nullptr});
         if (row.clicked) select(static_cast<int>(i));
         m_listFocused = m_listFocused || ImGui::IsItemFocused();
-        if (row.opened) openInEditor(r);
+        if (row.opened && r.loaded) openInEditor(r);
+        else if (row.opened) m_openWhenLoaded = r.entry.path;
         if (ImGui::BeginPopupContextItem("##reportmenu")) {
             select(static_cast<int>(i)); // the commands act on the selected report
             mkkit::Commands& c = m_shell.commands;
@@ -658,6 +697,12 @@ void App::drawDetail() {
     ImGui::TextDisabled("%s", sizeText(r.entry.bytes).c_str());
     ImGui::Dummy(ImVec2(0.0f, 4.0f * form::dpi()));
 
+    if (!r.loaded) {
+        mkkit::spinner();
+        ImGui::SameLine();
+        ImGui::TextDisabled("%s", tr("Reading the report..."));
+        return;
+    }
     const bool playable = r.recording.valid;
     ImGui::BeginDisabled(!playable);
     if (iconButton(kIconLaunch, tr("Open in Editor"), playable ? tr("Plays the recording in the editor and pauses where the report was made")
@@ -729,10 +774,11 @@ void App::drawDetail() {
 
     ImGui::Spacing();
     if (!ImGui::BeginTabBar("##tabs")) return;
-    if (m_shot && ImGui::BeginTabItem(tr("Screenshot"))) {
+    if ((m_shot || (m_shotWaiting && r.hasScreenshot)) && ImGui::BeginTabItem(tr("Screenshot"))) { // there from the start, so it stays the first tab
         const float w = ImGui::GetContentRegionAvail().x;
         const float scale = std::min(1.0f, w / std::max(1.0f, m_shotW));
-        ImGui::Image(reinterpret_cast<ImTextureID>(m_shot), ImVec2(m_shotW * scale, m_shotH * scale));
+        if (m_shot) ImGui::Image(reinterpret_cast<ImTextureID>(m_shot), ImVec2(m_shotW * scale, m_shotH * scale));
+        else mkkit::spinner();
         ImGui::EndTabItem();
     }
     if (!r.crash.empty() && ImGui::BeginTabItem(tr("Crash"))) {
@@ -793,7 +839,12 @@ void App::openInEditor(const Report& report) {
         setStatus(trf("The editor isn't built in %s (build\\<os>\\Editor\\bin)", m_project.engine.c_str()), true);
         return;
     }
-    const std::vector<std::string> args = editorReplayArgs(editor, m_project, report.entry.path);
+    std::string file, error;
+    if (!editorFile(report, file, error)) {
+        setStatus(trf("Cannot open %s: %s", report.entry.name.c_str(), error.c_str()), true);
+        return;
+    }
+    const std::vector<std::string> args = editorReplayArgs(editor, m_project, file);
     std::vector<const char*> argv;
     for (const std::string& a : args) argv.push_back(a.c_str());
     argv.push_back(nullptr);
@@ -864,6 +915,7 @@ void App::pollJobs() {
     for (Runner::Job& job : m_runner.takeFinished()) {
         if (job.id == m_mpJob) {
             m_mp = parseMpTestOutput(job.output, job.exitCode);
+            m_mp.seconds = job.seconds;
             if (job.timedOut) m_mp.passed = false, m_mp.line = "FAIL: " + timeoutMessage(job.timeoutSeconds);
             m_mpJob = 0;
             continue;
@@ -872,9 +924,57 @@ void App::pollJobs() {
         if (it == m_scenarioJobs.end()) continue;
         ScenarioResult& r = m_results[it->second];
         r = parseScenarioOutput(job.output, job.exitCode);
+        r.seconds = job.seconds;
         if (job.timedOut) r.state = ScenarioResult::State::Failed, r.failures.insert(r.failures.begin(), timeoutMessage(job.timeoutSeconds));
         m_scenarioJobs.erase(it);
     }
+}
+
+void App::checkBuild(double dt) {
+    m_sinceBuildCheck += dt;
+    if (m_buildCheck.valid()) {
+        if (m_remember && m_buildCheck.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+        BuildCheck done = m_buildCheck.get();
+        if (done.project == m_project.directory) m_changedSource = std::move(done.changed);
+    }
+    if (!m_testsVisible || !m_project.valid || m_sinceBuildCheck < kBuildCheckSeconds) return;
+    m_sinceBuildCheck = 0.0;
+    m_buildCheck = std::async(std::launch::async, [project = m_project] {
+        const std::string exe = headlessExe(project);
+        return BuildCheck{project.directory, exe.empty() ? std::string() : newerSource(project, exe)};
+    });
+}
+
+bool App::hasResults() const {
+    if (m_runner.busy()) return false;
+    return m_mp.done || std::any_of(m_scenarios.begin(), m_scenarios.end(), [this](const std::string& f) {
+               const auto it = m_results.find(f);
+               return it != m_results.end() && (it->second.state == ScenarioResult::State::Passed || it->second.state == ScenarioResult::State::Failed);
+           });
+}
+
+void App::exportResults() {
+    static const SDL_DialogFileFilter filters[] = {{"JUnit XML", "xml"}};
+    const std::string name = mkcontract::joinPath(m_project.directory, "test-results.xml");
+    SDL_ShowSaveFileDialog(
+        [](void* user, const char* const* list, int) {
+            App* app = static_cast<App*>(user);
+            std::lock_guard<std::mutex> lock(app->m_dialogMutex);
+            if (list && list[0]) app->m_exportPath = list[0];
+        },
+        this, window, filters, 1, name.c_str());
+}
+
+void App::writeResults(std::string path) {
+    if (!mkcontract::pathOf(path).has_extension()) path += ".xml";
+    std::vector<TestCase> cases;
+    for (const std::string& f : m_scenarios) {
+        const auto it = m_results.find(f);
+        cases.push_back(testCase(f, it == m_results.end() ? ScenarioResult{} : it->second)); // one that didn't run is in the file as skipped
+    }
+    if (m_mp.done) cases.push_back(testCase(m_mp));
+    if (mkcontract::writeFile(path, junitXml(m_project.name.empty() ? "MealKitGame" : m_project.name, cases))) setStatus(trf("Saved the results to %s", path.c_str()), false);
+    else setStatus(trf("Cannot write %s", path.c_str()), true);
 }
 
 void App::saveAsScenario(const Report& report) {
@@ -900,6 +1000,10 @@ void App::drawTests() {
     if (mkkit::actionButton(kIconStop, tr("Stop"), {.iconFont = iconFont})) stopRuns();
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", tr("Stops the running test and cancels the waiting ones"));
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!hasResults());
+    if (iconButton(kIconSave, tr("Export Results..."), tr("Writes the results as a JUnit XML file, which CI services and test tools read"))) exportResults();
+    ImGui::EndDisabled();
     unsigned passed = 0, failed = 0;
     for (const std::string& f : m_scenarios) {
         const auto it = m_results.find(f);
@@ -909,6 +1013,14 @@ void App::drawTests() {
     }
     ImGui::SameLine();
     ImGui::TextDisabled("%s", trf("%u passed, %u failed", passed, failed).c_str());
+
+    if (!m_changedSource.empty()) {
+        const std::filesystem::path changed = mkcontract::pathOf(m_changedSource).lexically_relative(mkcontract::pathOf(m_project.directory));
+        const std::string file = changed.empty() || *changed.begin() == ".." ? m_changedSource : mkcontract::utf8Of(changed);
+        ImGui::PushStyleColor(ImGuiCol_Text, mkkit::warning());
+        ImGui::TextWrapped("%s", trf("The build is older than the code (%s changed): the tests run the old game. Build it again.", file.c_str()).c_str());
+        ImGui::PopStyleColor();
+    }
 
     if (m_scenarios.empty()) {
         // In a child as tall as the table, so the mp_test row below stays put

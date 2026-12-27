@@ -1,6 +1,8 @@
 #include "mkqa/Reports.h"
 #include "mkqa/Tests.h"
 
+#include "Inflate.h"
+
 #include <mkcontract/Files.h>
 #include <mkcontract/Project.h>
 #include <mkcontract/Text.h>
@@ -24,6 +26,7 @@ constexpr uint32_t kLocalSig = 0x04034b50, kCentralSig = 0x02014b50, kEndSig = 0
 constexpr uint32_t kInputBytes = 8;        // engine net::kInputBytes (per player per tick)
 constexpr uint32_t kMaxPlayers = 8;        // engine net::kMaxPlayers
 constexpr size_t kStampLength = 16;        // "YYYY-MM-DD_HH-MM"
+constexpr size_t kMaxEntryBytes = size_t(1) << 30; // of one file in a zip: a broken size would ask for all the memory there is
 
 uint64_t get(const uint8_t* p, int bytes) {
     uint64_t v = 0;
@@ -54,6 +57,34 @@ uint32_t crc32(const uint8_t* data, size_t size) {
     }
     for (; i < size; ++i) c = table[0][(c ^ data[i]) & 0xFF] ^ (c >> 8);
     return c ^ 0xFFFFFFFFu;
+}
+
+// Stored, the only kind the engine reads (core/Zip.cpp)
+std::string storedZip(const std::vector<ZipEntry>& files) {
+    std::string out, central;
+    const auto put = [](std::string& to, uint64_t v, int bytes) {
+        for (int i = 0; i < bytes; ++i) to += static_cast<char>(v >> (8 * i));
+    };
+    for (const ZipEntry& f : files) {
+        const size_t offset = out.size();
+        // Version, flags (UTF-8 names), method, time, date, CRC, both sizes, name length, extra length: the same in both headers
+        std::string header;
+        put(header, 20, 2), put(header, 0x0800, 2), put(header, 0, 2), put(header, 0, 2), put(header, 0x21, 2);
+        put(header, crc32(f.data.data(), f.data.size()), 4);
+        put(header, f.data.size(), 4), put(header, f.data.size(), 4), put(header, f.name.size(), 2), put(header, 0, 2);
+        put(out, kLocalSig, 4);
+        out += header + f.name;
+        out.append(reinterpret_cast<const char*>(f.data.data()), f.data.size());
+        put(central, kCentralSig, 4), put(central, 20, 2);
+        central += header;
+        put(central, 0, 2), put(central, 0, 2), put(central, 0, 2), put(central, 0, 4), put(central, offset, 4);
+        central += f.name;
+    }
+    const size_t start = out.size();
+    out += central;
+    put(out, kEndSig, 4), put(out, 0, 4), put(out, files.size(), 2), put(out, files.size(), 2);
+    put(out, central.size(), 4), put(out, start, 4), put(out, 0, 2);
+    return out;
 }
 
 bool readBytes(const std::string& path, std::vector<uint8_t>& out) {
@@ -197,9 +228,11 @@ bool readZip(const std::string& path, std::vector<ZipEntry>& out, std::string& e
             error = "broken zip directory";
             return false;
         }
+        const bool encrypted = (get(&bytes[p + 8], 2) & 1) != 0;
         const uint32_t method = static_cast<uint32_t>(get(&bytes[p + 10], 2));
         const uint32_t crc = static_cast<uint32_t>(get(&bytes[p + 16], 4));
-        const size_t size = static_cast<size_t>(get(&bytes[p + 20], 4));
+        const size_t packed = static_cast<size_t>(get(&bytes[p + 20], 4));
+        const size_t size = static_cast<size_t>(get(&bytes[p + 24], 4));
         const size_t nameLength = static_cast<size_t>(get(&bytes[p + 28], 2));
         const size_t skip = nameLength + get(&bytes[p + 30], 2) + get(&bytes[p + 32], 2);
         const size_t local = static_cast<size_t>(get(&bytes[p + 42], 4));
@@ -214,17 +247,42 @@ bool readZip(const std::string& path, std::vector<ZipEntry>& out, std::string& e
             error = "broken entry " + e.name;
             return false;
         }
-        if (method != 0) {
-            error = "compressed entry " + e.name + " (only zip files as the game wrote them are read)";
+        if (encrypted || (method != 0 && method != 8)) {
+            error = encrypted ? "encrypted entry " + e.name : "entry " + e.name + " is compressed in a way that isn't read (method " + std::to_string(method) + ")";
             return false;
         }
         const size_t data = local + 30 + get(&bytes[local + 26], 2) + get(&bytes[local + 28], 2);
-        if (data + size > bytes.size() || crc32(&bytes[data], size) != crc) {
+        bool good = data + packed <= bytes.size() && size <= kMaxEntryBytes && (method == 8 || size == packed);
+        if (good) {
+            const uint8_t* from = bytes.data() + data;
+            e.compressed = method == 8;
+            if (e.compressed) {
+                e.data.resize(size);
+                good = inflate(from, packed, e.data.data(), size);
+            } else {
+                e.data.assign(from, from + size);
+            }
+        }
+        if (!good || crc32(e.data.data(), e.data.size()) != crc) {
             error = "broken entry " + e.name;
             return false;
         }
-        e.data.assign(bytes.begin() + static_cast<std::ptrdiff_t>(data), bytes.begin() + static_cast<std::ptrdiff_t>(data + size));
         out.push_back(std::move(e));
+    }
+    return true;
+}
+
+bool readReportFiles(const std::string& path, std::vector<ZipEntry>& out, bool& repacked, std::string& error) {
+    repacked = false;
+    std::vector<ZipEntry> all;
+    out.clear();
+    if (!readZip(path, all, error)) return false;
+    for (ZipEntry& e : all) {
+        const size_t slash = e.name.find_last_of("/\\"); // some Windows programs write the wrong one
+        repacked = repacked || e.compressed || slash != std::string::npos;
+        if (slash != std::string::npos) e.name.erase(0, slash + 1);
+        if (e.name.empty()) continue; // a folder
+        if (std::none_of(out.begin(), out.end(), [&](const ZipEntry& o) { return o.name == e.name; })) out.push_back(std::move(e));
     }
     return true;
 }
@@ -301,6 +359,38 @@ std::vector<Entry> listEntries(const std::string& gameFolder) {
     return out;
 }
 
+bool fileEntry(const std::string& path, Entry& out, std::string& error) {
+    out = Entry{};
+    const fs::path p = mkcontract::pathOf(path);
+    std::error_code ec;
+    if (!fs::is_regular_file(p, ec)) {
+        error = "no such file";
+        return false;
+    }
+    std::string extension = mkcontract::utf8Of(p.extension());
+    for (char& c : extension)
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    if (extension != ".rec" && extension != ".zip") {
+        error = "not a recording (.rec) or a report (.zip)";
+        return false;
+    }
+    out.path = path;
+    out.name = mkcontract::utf8Of(p.stem());
+    out.bytes = static_cast<uint64_t>(fs::file_size(p, ec));
+    uint32_t n = 0;
+    if (!parseStamp(out.name, out.stamp, n)) out.stamp.clear();
+    out.kind = Kind::Replay;
+    if (extension == ".rec") return true;
+    out.kind = Kind::Bug;
+    std::vector<ZipEntry> files;
+    bool repacked = false;
+    std::string ignored; // a broken one shows its error in the list
+    if (readReportFiles(path, files, repacked, ignored))
+        for (const ZipEntry& f : files)
+            if (f.name == "crash.txt") out.kind = Kind::Crash;
+    return true;
+}
+
 std::string Report::value(const std::string& key) const {
     for (const auto& [k, v] : info)
         if (k == key) return v;
@@ -332,7 +422,7 @@ bool loadReport(const Entry& entry, Report& out) {
     }
     std::vector<ZipEntry> files;
     std::vector<uint8_t> dump;
-    if (!readZip(entry.path, files, out.error)) return false;
+    if (!readReportFiles(entry.path, files, out.repacked, out.error)) return false;
     for (ZipEntry& f : files) {
         if (f.name == "info.txt") {
             for (const std::string& line : mkcontract::splitLines(text(f.data))) {
@@ -352,6 +442,7 @@ bool loadReport(const Entry& entry, Report& out) {
             out.crash = text(f.data);
         } else if (f.name == "screenshot.png") {
             out.screenshot = std::move(f.data);
+            out.hasScreenshot = true;
         } else if (f.name == "crash.dmp") {
             out.hasDump = true;
             out.dumpBytes = f.data.size();
@@ -466,8 +557,42 @@ std::string gameFolder(const std::string& name) {
     return mkcontract::joinPath(base, name.empty() ? std::string("MealKitGame") : name);
 }
 
+std::string resolveFile(const Project& project, const std::string& file) {
+    const fs::path p = mkcontract::pathOf(file);
+    std::error_code ec;
+    if (!file.empty() && !p.is_absolute() && project.valid)
+        for (const fs::path& base : {mkcontract::pathOf(project.directory) / "assets", mkcontract::pathOf(project.directory)})
+            if (fs::is_regular_file(base / p, ec)) return mkcontract::utf8Of((base / p).lexically_normal().make_preferred());
+    if (file.empty() || !fs::is_regular_file(p, ec)) return {};
+    return mkcontract::utf8Of(fs::absolute(p, ec).lexically_normal().make_preferred());
+}
+
+std::string projectAbove(const std::string& file) {
+    std::error_code ec;
+    for (fs::path p = fs::absolute(mkcontract::pathOf(file), ec).lexically_normal(); p.has_parent_path() && p != p.parent_path();) {
+        p = p.parent_path();
+        if (fs::is_regular_file(p / mkcontract::kProjectFile, ec)) return mkcontract::utf8Of(p);
+    }
+    return {};
+}
+
 std::string editorExe(const std::string& engineDirectory) {
     return mkcontract::engineEditor(engineDirectory); // under its new or old name
+}
+
+bool editorFile(const Report& report, std::string& path, std::string& error) {
+    path = report.entry.path;
+    if (!report.repacked) return true;
+    std::vector<ZipEntry> files, wanted;
+    bool repacked = false;
+    if (!readReportFiles(report.entry.path, files, repacked, error)) return false;
+    for (ZipEntry& f : files)
+        if (f.name == "info.txt" || f.name == "replay.rec") wanted.push_back(std::move(f));
+    std::error_code ec;
+    path = mkcontract::utf8Of(fs::temp_directory_path(ec) / "mkqa" / mkcontract::pathOf(report.entry.name + ".zip"));
+    if (!ec && mkcontract::writeFile(path, storedZip(wanted))) return true;
+    error = "cannot write " + path;
+    return false;
 }
 
 std::vector<std::string> editorReplayArgs(const std::string& editor, const Project& project, const std::string& file) {

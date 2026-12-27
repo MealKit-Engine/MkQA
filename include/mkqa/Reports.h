@@ -13,12 +13,16 @@
 
 namespace mkqa {
 
-// Stored (uncompressed) zip files like the engine writes. Compressed entries are refused (a zip repacked by another program)
+// Zip files as the engine writes them (stored) and as other programs pack them again (deflate). Encrypted ones and other methods are refused
 struct ZipEntry {
     std::string name;
     std::vector<uint8_t> data;
+    bool compressed = false;
 };
 bool readZip(const std::string& path, std::vector<ZipEntry>& out, std::string& error);
+// The files of a report's zip by their plain names, also when they were packed again inside a folder ("2026-10-28_13-53/info.txt").
+// repacked: the engine can't read the zip as it is (editorFile)
+bool readReportFiles(const std::string& path, std::vector<ZipEntry>& out, bool& repacked, std::string& error);
 
 // Header of an input recording (engine game/InputRecord.cpp, versions 1-3)
 struct Recording {
@@ -45,6 +49,8 @@ struct Entry {
 };
 // Every report and replay of the game folder, newest first (by name stamp, then -n)
 std::vector<Entry> listEntries(const std::string& gameFolder);
+// One file from anywhere (--file): a .rec is a replay, a .zip a crash report when it holds crash.txt, else a bug report
+bool fileEntry(const std::string& path, Entry& out, std::string& error);
 
 struct Report {
     Entry entry;
@@ -54,6 +60,8 @@ struct Report {
     std::string log;
     std::string crash;                    // crash.txt
     std::vector<uint8_t> screenshot;      // PNG
+    bool hasScreenshot = false;           // stays when the screenshot's bytes are dropped
+    bool repacked = false;                // readReportFiles
     bool hasDump = false;                 // crash.dmp
     uint64_t dumpBytes = 0;
     Recording recording;                  // replay.rec, or the .rec file itself
@@ -102,8 +110,15 @@ bool readProject(const std::string& directory, Project& out);
 // The engine's per-game folder: <user data folder>/<name or MealKitGame> (Windows %LOCALAPPDATA%, macOS ~/Library/Application Support,
 // other $XDG_DATA_HOME or ~/.local/share). MEALKIT_GAME_DIR replaces the whole path (tests)
 std::string gameFolder(const std::string& name);
+// The file a host names with --file: relative to the project's assets/ (tool contract), else to the project (tests/x.rec) or the working folder.
+// "" when there is none
+std::string resolveFile(const Project& project, const std::string& file);
+// The project folder a file is in ("" if none)
+std::string projectAbove(const std::string& file);
 // Built editor of an engine folder (build/<os>/Editor/bin/MkEditor[.exe], or build/Editor/bin in older engines), "" if not built
 std::string editorExe(const std::string& engineDirectory);
+// The file to give the editor: the report itself, or a copy in the temp folder that the engine can read when it was packed again
+bool editorFile(const Report& report, std::string& path, std::string& error);
 // Command line that opens the report/replay in the editor (it plays to the report's tick and pauses)
 std::vector<std::string> editorReplayArgs(const std::string& editor, const Project& project, const std::string& file);
 

@@ -21,6 +21,7 @@ public:
         unsigned timeoutSeconds = 0; // 0: no limit
         std::string output;
         int exitCode = -1;
+        double seconds = 0.0;  // how long it ran
         bool timedOut = false; // ended by the limit
         bool stopped = false;  // ended by stop()
     };

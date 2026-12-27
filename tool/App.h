@@ -1,6 +1,7 @@
 #pragma once
 
 // MkQA screen: docked panels - the game's reports and its scenario tests on the left (tabs), the chosen one on the right. Window/fonts/loop are in main.cpp.
+#include "Loader.h"
 #include "Runner.h"
 #include "mkqa/Reports.h"
 #include "mkqa/Tests.h"
@@ -12,8 +13,11 @@
 
 #include <map>
 #include <filesystem>
+#include <future>
 #include <mutex>
+#include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 struct SDL_Renderer;
@@ -29,8 +33,9 @@ public:
     std::string languageOverride; // --lang: used instead of the suite language, which isn't followed then
     SDL_Renderer* renderer = nullptr;
 
-    // project: --project folder (else the most recent project); select: file name to select (--select)
-    void init(const std::string& project, const std::string& select, const std::string& userDir);
+    // project: --project folder (else the most recent project); select: file name to select (--select); file: a recording or report to show (--file)
+    void init(const std::string& project, const std::string& select, const std::string& file, const std::string& userDir);
+    void finishLoading(); // waits for the reports being read (--command, --frames)
     mkkit::Shell& shell() { return m_shell; } // command line --command, --palette
     void showTests() { m_selectTests = true; } // --tests
     bool wantsQuit() const { return m_quit; }  // the "Quit" command
@@ -62,7 +67,8 @@ private:
     void drawStart();
     void drawStatusBar();
     void refresh();
-    void loadReports(); // the reports refresh() left to load, a few milliseconds per frame
+    void openFile();    // m_fileArg into the list of the project just opened
+    void takeLoaded();  // what m_loader has read since the last frame
     void select(int index);
     void drawMenu();
     void layoutDocks(unsigned dockspace);
@@ -83,6 +89,10 @@ private:
     void runMpTest();
     void saveAsScenario(const Report& report);
     void pollJobs();
+    void checkBuild(double dt); // is the build older than the code? (m_changedSource)
+    void exportResults();       // the save dialog for the JUnit file
+    void writeResults(std::string path);
+    bool hasResults() const;
     bool needBuild(const std::string& exe); // exe "" → status message, true
     void setStatus(const std::string& text, bool error);
 
@@ -94,13 +104,19 @@ private:
     bool m_remember = false; // opened projects join the suite's recent list (not in a --frames run)
     std::mutex m_dialogMutex; // the folder dialog answers on any thread
     std::string m_dialogResult;
+    std::string m_exportPath; // from the save dialog
     std::string m_folder; // game folder of m_project
     std::vector<Report> m_reports;
     std::string m_listKey; // file names + sizes at the last refresh (rescanned when it changes)
     double m_sinceScan = 0.0;
     std::vector<CrashGroup> m_same; // per report (Reports.h crashGroups)
+    std::unordered_map<std::string, size_t> m_byPath; // index in m_reports
+    Loader m_loader;
     bool m_loading = false;
-    size_t m_loadNext = 0; // the reports before it are loaded
+    std::string m_fileArg;        // --file until a project is open
+    std::optional<Entry> m_file;  // that file, first in the list unless it is one of the game's own
+    bool m_selectFile = false;
+    std::string m_openWhenLoaded; // double-clicked before it was read
     int m_selected = -1;
     std::string m_selectName;
 
@@ -111,6 +127,7 @@ private:
 
     SDL_Texture* m_shot = nullptr;
     float m_shotW = 0, m_shotH = 0;
+    bool m_shotWaiting = false; // the picked report's screenshot is still being read
     bool m_confirmDelete = false;
 
     bool m_testsPage = false;                        // the detail panel shows the picked test, else the picked report
@@ -124,6 +141,12 @@ private:
     int m_mpClients = 3, m_mpTicks = 900;
     std::string m_testSelected; // scenario path, "mp_test", or ""
     Runner m_runner;
+    struct BuildCheck {
+        std::string project, changed;
+    };
+    std::future<BuildCheck> m_buildCheck; // walks the sources, so not on this thread
+    double m_sinceBuildCheck = 1e9;
+    std::string m_changedSource; // a source file newer than the build, "" if none
 
     mkkit::Notices m_notices; // what just happened, bottom right (a failure stays until closed)
     double m_busySince = -1.0; // when the runner's current batch began
