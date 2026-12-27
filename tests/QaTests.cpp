@@ -359,6 +359,11 @@ void testCrashes(const fs::path& root) {
     CHECK(sameCrash(all, 3) == std::vector<size_t>({3, 4}) && all[3].crashSite == "signal 11: no row 17");
     CHECK(sameCrash(all, 5).size() == 1 && all[5].crashSite == "signal 11"); // a bare signal says too little
     CHECK(all[7].crashKey.empty());                                          // an error long before the crash isn't its reason
+    // A tool's report (MkKit Crash.h) without a dump names its place
+    all = {load("q.zip", "signal = 11\nplace = MkFx+0x1a2b\n", "[   2.000][ERROR] no file\n", {}), load("r.zip", "signal = 11\nplace = MkFx+0x1a2b\n", "", {}),
+           load("s.zip", "signal = 11\nplace = MkFx+0x1a2c\n", "", {})};
+    CHECK(all[0].crashSite == "signal 11 at MkFx+0x1a2b");
+    CHECK(sameCrash(all, 0) == std::vector<size_t>({0, 1}) && sameCrash(all, 2).size() == 1);
 }
 
 void testJunit() {
@@ -411,6 +416,13 @@ void testProject(const fs::path& root) {
 }
 
 void testTests(const fs::path& root) {
+    // A run that was ended by its limit failed, whatever it printed until then
+    const ScenarioResult ended = scenarioResult("SCENARIO ok a.scenario checks=3\n", 0, 600.0, 600), passed = scenarioResult("SCENARIO ok a.scenario checks=3\n", 0, 1.5, 0);
+    CHECK(ended.state == ScenarioResult::State::Failed && !ended.failures.empty() && ended.failures[0] == timeoutMessage(600));
+    CHECK(passed.state == ScenarioResult::State::Passed && passed.failures.empty() && passed.seconds == 1.5);
+    const MpTestResult endedGame = mpTestResult("", 1, 90.0, 90);
+    CHECK(!endedGame.passed && endedGame.line == "FAIL: " + timeoutMessage(90) && endedGame.seconds == 90.0);
+
     // Build root: a project with build.bat, an engine sample (samples/<name> of a repo with engine/src/mealkit), else the folder
     const fs::path engine = root / "eng";
     write(engine / "build.bat", bytes("x"));

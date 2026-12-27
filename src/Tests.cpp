@@ -137,6 +137,13 @@ ScenarioResult parseScenarioOutput(const std::string& output, int exitCode) {
     return r;
 }
 
+ScenarioResult scenarioResult(const std::string& output, int exitCode, double seconds, unsigned timedOut) {
+    ScenarioResult r = parseScenarioOutput(output, exitCode);
+    r.seconds = seconds;
+    if (timedOut) r.state = ScenarioResult::State::Failed, r.failures.insert(r.failures.begin(), timeoutMessage(timedOut));
+    return r;
+}
+
 std::vector<std::string> scenarioArgs(const std::string& headless, const std::string& scenario, bool updateExpected) {
     std::vector<std::string> args = {headless, "--test", scenario};
     if (updateExpected) args.push_back("--update-expected");
@@ -211,6 +218,13 @@ MpTestResult parseMpTestOutput(const std::string& output, int exitCode) {
         if (startsWith(line, "PASS:") || startsWith(line, "FAIL:")) r.line = line;
     r.passed = exitCode == 0 && startsWith(r.line, "PASS:");
     if (r.line.empty()) r.line = "FAIL: no result line (exit code " + std::to_string(exitCode) + ")";
+    return r;
+}
+
+MpTestResult mpTestResult(const std::string& output, int exitCode, double seconds, unsigned timedOut) {
+    MpTestResult r = parseMpTestOutput(output, exitCode);
+    r.seconds = seconds;
+    if (timedOut) r.passed = false, r.line = "FAIL: " + timeoutMessage(timedOut);
     return r;
 }
 

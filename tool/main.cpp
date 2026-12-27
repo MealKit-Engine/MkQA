@@ -13,16 +13,19 @@
 #include <mkcontract/Files.h>
 #include <mkcontract/User.h>
 
-
+#include <mkkit/Jobs.h>
 #include <mkkit/SdlApp.h>
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <utility>
+#include <vector>
 #include "kAppIconPng.h" // the app icon PNG (CMakeLists.txt mkkit_embed_file)
 
 namespace {
@@ -44,15 +47,20 @@ void warnOldBuild(const mkqa::Project& project, const std::string& exe) {
     if (!changed.empty()) std::printf("warning: the build is older than the code (%s changed): this runs the old game. Build it again\n", changed.c_str());
 }
 
-// One command line, waiting for it
-mkqa::tool::Runner::Job runNow(std::vector<std::string> args, unsigned timeoutSeconds) {
-    mkqa::tool::Runner runner;
-    runner.add(std::move(args), timeoutSeconds);
-    for (;;) {
-        std::vector<mkqa::tool::Runner::Job> done = runner.takeFinished();
-        if (!done.empty()) return done[0];
-        SDL_Delay(20);
-    }
+// One command line, waiting for it. timedOut: the limit when it ran past it, else 0
+struct Run {
+    std::string output;
+    int exitCode = -1;
+    double seconds = 0.0;
+    unsigned timedOut = 0;
+};
+Run runNow(const std::vector<std::string>& args, unsigned timeoutSeconds) {
+    mkkit::RunOptions options;
+    options.stop = mkkit::StopMode::Kill;
+    options.timeoutSeconds = timeoutSeconds;
+    const auto begin = std::chrono::steady_clock::now();
+    mkkit::RunResult r = mkkit::runProgram(args, options);
+    return {std::move(r.output), r.exitCode, std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count(), r.timedOut ? timeoutSeconds : 0};
 }
 
 int runTests(const std::string& projectArg, bool mpTest, const std::string& junit, unsigned timeout) {
@@ -67,10 +75,8 @@ int runTests(const std::string& projectArg, bool mpTest, const std::string& juni
     int failed = 0;
     std::vector<mkqa::TestCase> cases;
     for (const std::string& file : mkqa::listScenarios(project)) {
-        const mkqa::tool::Runner::Job job = runNow(mkqa::scenarioArgs(headless, file, false), timeout ? timeout : mkqa::kScenarioTimeout);
-        mkqa::ScenarioResult r = mkqa::parseScenarioOutput(job.output, job.exitCode);
-        r.seconds = job.seconds;
-        if (job.timedOut) r.state = mkqa::ScenarioResult::State::Failed, r.failures.insert(r.failures.begin(), mkqa::timeoutMessage(job.timeoutSeconds));
+        const Run run = runNow(mkqa::scenarioArgs(headless, file, false), timeout ? timeout : mkqa::kScenarioTimeout);
+        const mkqa::ScenarioResult r = mkqa::scenarioResult(run.output, run.exitCode, run.seconds, run.timedOut);
         const bool ok = r.state == mkqa::ScenarioResult::State::Passed;
         failed += !ok;
         std::printf("%s %s checks=%u\n", ok ? "ok  " : "FAIL", file.c_str(), r.checks);
@@ -78,10 +84,8 @@ int runTests(const std::string& projectArg, bool mpTest, const std::string& juni
         cases.push_back(mkqa::testCase(file, r));
     }
     if (mpTest) {
-        const mkqa::tool::Runner::Job job = runNow(mkqa::mpTestArgs(project, 3, 900), timeout ? timeout : mkqa::mpTestTimeout(3, 900));
-        mkqa::MpTestResult r = mkqa::parseMpTestOutput(job.output, job.exitCode);
-        r.seconds = job.seconds;
-        if (job.timedOut) r.passed = false, r.line = "FAIL: " + mkqa::timeoutMessage(job.timeoutSeconds);
+        const Run run = runNow(mkqa::mpTestArgs(project, 3, 900), timeout ? timeout : mkqa::mpTestTimeout(3, 900));
+        const mkqa::MpTestResult r = mkqa::mpTestResult(run.output, run.exitCode, run.seconds, run.timedOut);
         failed += !r.passed;
         std::printf("mp_test %s\n", r.line.c_str());
         cases.push_back(mkqa::testCase(r));
@@ -110,8 +114,8 @@ int makeScenario(const std::string& projectArg, const std::string& name) {
         if (headless.empty()) error = "the game's headless executable isn't built";
         else if (mkqa::writeScenarioFromReport(report, project, path, error)) {
             warnOldBuild(project, headless);
-            const mkqa::tool::Runner::Job job = runNow(mkqa::scenarioArgs(headless, path, true), mkqa::kScenarioTimeout);
-            const mkqa::ScenarioResult r = mkqa::parseScenarioOutput(job.output, job.exitCode);
+            const Run run = runNow(mkqa::scenarioArgs(headless, path, true), mkqa::kScenarioTimeout);
+            const mkqa::ScenarioResult r = mkqa::scenarioResult(run.output, run.exitCode, run.seconds, run.timedOut);
             std::printf("%s %s checks=%u\n", r.state == mkqa::ScenarioResult::State::Passed ? "saved" : "FAIL", path.c_str(), r.checks);
             return r.state == mkqa::ScenarioResult::State::Passed ? 0 : 1;
         }
@@ -203,11 +207,12 @@ int main(int argc, char** argv) {
         if (!common.commands.empty()) app.finishLoading(); // they act on the picked report
         app.shell().commandLine(common.commands, common.palette ? common.palette->c_str() : nullptr);
         if (testsPage) app.showTests();
+        app.showCrash(host.crashReport);
     };
     hooks.frame = [&](double dt) { app.frame(dt); };
     hooks.done = [&] { return app.wantsQuit(); };
     hooks.title = [&] { return app.title(); };
     hooks.stop = [&] { app.shutdown(); };
     // The layout folder keeps the name from before the MkQA rename
-    return mkkit::runSdlApp({.title = "MkQA", .width = 1300, .height = 820, .docking = true, .layoutName = "MealKit QA", .iconPng = kAppIconPng, .iconPngSize = sizeof(kAppIconPng)}, common, hooks);
+    return mkkit::runSdlApp({.title = "MkQA", .width = 1300, .height = 820, .docking = true, .layoutName = "MealKit QA", .iconPng = kAppIconPng, .iconPngSize = sizeof(kAppIconPng), .version = MKQA_VERSION}, common, hooks);
 }

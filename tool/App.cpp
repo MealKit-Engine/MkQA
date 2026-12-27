@@ -4,6 +4,7 @@
 
 #include <mkkit/Style.h>
 #include <mkkit/Controls.h>
+#include <mkkit/CrashNotice.h>
 #include <mkkit/List.h>
 #include <mkkit/StatusBar.h>
 #include <mkkit/Fonts.h>
@@ -166,11 +167,11 @@ void App::buildCommands(const std::string& userDir) {
         {.name = trn("Run"), .enabled = [scenario, idle] { return scenario() && idle(); }, .run = [this] { runScenario(m_testSelected, false); },
          .section = trn("Tests")},
         {.name = trn("Run All"), .enabled = [this] { return !m_scenarios.empty(); }, .run = [this] { runAll(); }, .section = trn("Tests")},
-        {.name = trn("Stop"), .enabled = [this] { return m_runner.busy(); }, .run = [this] { stopRuns(); }, .section = trn("Tests")},
+        {.name = trn("Stop"), .enabled = [this] { return m_jobs.running(); }, .run = [this] { stopRuns(); }, .section = trn("Tests")},
         {.name = trn("Export Results..."), .enabled = [this] { return hasResults(); }, .run = [this] { exportResults(); }, .section = trn("Tests")},
         {.name = trn("Update Expected"), .enabled = [scenario, idle] { return scenario() && idle(); },
          .run = [this] { runScenario(m_testSelected, true); }, .section = trn("Tests")},
-        {.name = trn("Run mp_test"), .enabled = [project, this] { return project() && m_mpJob == 0; }, .run = [this] { runMpTest(); },
+        {.name = trn("Run mp_test"), .enabled = [project, this] { return project() && m_mpRun.empty(); }, .run = [this] { runMpTest(); },
          .section = trn("Tests")},
     });
     m_shell.shortcuts.sections = {trn("File"), trn("Edit"), trn("Tests"), trn("View")};
@@ -220,12 +221,13 @@ void App::runAll() {
 }
 
 void App::stopRuns() {
-    m_runner.stop();
-    for (auto& [id, file] : m_scenarioJobs)
+    m_jobs.clearWaiting();
+    m_jobs.stop();
+    for (auto& [run, file] : m_scenarioRuns)
         if (m_results[file].state == ScenarioResult::State::Running) m_results[file].state = ScenarioResult::State::NotRun;
-    m_scenarioJobs.clear(); // the stopped job still comes out of the runner: nobody waits for it
-    if (m_mpJob) m_mp = {};
-    m_mpJob = 0;
+    m_scenarioRuns.clear(); // the stopped one still finishes: nobody waits for it
+    if (!m_mpRun.empty()) m_mp = {};
+    m_mpRun.clear();
 }
 
 void App::init(const std::string& project, const std::string& select, const std::string& file, const std::string& userDir) {
@@ -252,9 +254,12 @@ void App::init(const std::string& project, const std::string& select, const std:
         Project p;
         if (readProject(f, p) && useProject(f)) return;
     }
+    openFile(); // a report given with --file shows without a project too: a tool's crash report belongs to none
+    if (m_file) refresh();
 }
 
 void App::shutdown() {
+    stopRuns();
     m_icons.clear();
     if (m_shot) SDL_DestroyTexture(m_shot);
     m_shot = nullptr;
@@ -309,7 +314,7 @@ bool App::useProject(const std::string& directory) {
 
 void App::refresh() {
     m_sinceScan = 0.0;
-    std::vector<Entry> entries = listEntries(m_folder);
+    std::vector<Entry> entries = m_folder.empty() ? std::vector<Entry>() : listEntries(m_folder);
     if (m_file) {
         if (mkcontract::pathExists(m_file->path)) {
             const auto same = std::find_if(entries.begin(), entries.end(), [this](const Entry& e) { return mkcontract::sameDirectory(e.path, m_file->path); });
@@ -400,6 +405,8 @@ void App::select(int index) {
     m_loader.pick(m_reports[static_cast<size_t>(index)].entry);
 }
 
+void App::showCrash(const std::string& report) { mkkit::crashNotice(m_notices, "MkQA", report); }
+
 void App::setStatus(const std::string& text, bool error) { m_notices.add(text, error); }
 
 void App::frame(double dt) {
@@ -412,7 +419,7 @@ void App::frame(double dt) {
     if (!exported.empty()) writeResults(exported);
     if (!picked.empty()) useProject(picked);
     m_sinceScan += dt;
-    if (m_sinceScan >= kScanSeconds && m_project.valid) {
+    if (m_sinceScan >= kScanSeconds && (m_project.valid || m_file)) {
         refresh();
         refreshScenarios();
     }
@@ -425,7 +432,7 @@ void App::frame(double dt) {
     m_listFocused = false;
 
     drawMenu();
-    if (!m_project.valid) {
+    if (!m_project.valid && !m_file) {
         drawStart();
         drawNotices();
         return;
@@ -609,14 +616,15 @@ void App::drawDetailPanel() {
 }
 
 void App::drawNotices() {
-    const bool busy = m_runner.busy();
+    const bool busy = m_jobs.running();
     if (!busy) m_busySince = -1.0;
     else if (m_busySince < 0.0) m_busySince = ImGui::GetTime();
     std::function<void()> progress;
     if (busy)
         progress = [this] {
-            const std::size_t left = m_scenarioJobs.size() + (m_mpJob != 0 ? 1 : 0);
-            mkkit::jobLine(trf("Running tests (%u left)", static_cast<unsigned>(left)).c_str(), ImGui::GetTime() - m_busySince);
+            const std::size_t left = m_scenarioRuns.size() + (m_mpRun.empty() ? 0 : 1);
+            const std::string name = trf("Running tests (%u left)", static_cast<unsigned>(left));
+            if (mkkit::jobLine({.name = name.c_str(), .seconds = ImGui::GetTime() - m_busySince, .progress = {}, .waiting = 0, .canStop = m_jobs.canStop(), .stopping = m_jobs.stopping(), .iconFont = iconFont})) stopRuns();
         };
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     const float gap = 12.0f * form::dpi();
@@ -893,41 +901,47 @@ bool App::needBuild(const std::string& exe) {
     return true;
 }
 
+std::string App::startRun(std::string label, std::vector<std::string> args, unsigned timeoutSeconds) {
+    mkkit::JobSpec spec;
+    spec.label = std::move(label);
+    spec.args = std::move(args);
+    spec.stop = mkkit::StopMode::Kill; // with the games mp_test started
+    spec.timeoutSeconds = timeoutSeconds;
+    spec.key = "run " + std::to_string(++m_runs); // its own each time: a test can be started again while the stopped run of it still ends
+    spec.quiet = true; // the results are on the page
+    std::string key = spec.key;
+    m_jobs.enqueue(std::move(spec));
+    return key;
+}
+
 void App::runScenario(const std::string& file, bool updateExpected) {
     const std::string headless = headlessExe(m_project);
     if (needBuild(headless)) return;
     ScenarioResult& r = m_results[file];
     r = {};
     r.state = ScenarioResult::State::Running;
-    m_scenarioJobs[m_runner.add(scenarioArgs(headless, file, updateExpected), kScenarioTimeout)] = file;
+    m_scenarioRuns[startRun(baseName(file), scenarioArgs(headless, file, updateExpected), kScenarioTimeout)] = file;
 }
 
 void App::runMpTest() {
     if (needBuild(gameExe(m_project))) return;
     m_mp = {};
     m_mp.line = tr("running...");
-    m_mpJob = m_runner.add(mpTestArgs(m_project, static_cast<uint32_t>(m_mpClients), static_cast<uint32_t>(m_mpTicks)),
-                           mpTestTimeout(static_cast<uint32_t>(m_mpClients), static_cast<uint32_t>(m_mpTicks)));
+    const uint32_t clients = static_cast<uint32_t>(m_mpClients), ticks = static_cast<uint32_t>(m_mpTicks);
+    m_mpRun = startRun("mp_test", mpTestArgs(m_project, clients, ticks), mpTestTimeout(clients, ticks));
     m_testSelected = "mp_test";
 }
 
 void App::pollJobs() {
-    for (Runner::Job& job : m_runner.takeFinished()) {
-        if (job.id == m_mpJob) {
-            m_mp = parseMpTestOutput(job.output, job.exitCode);
-            m_mp.seconds = job.seconds;
-            if (job.timedOut) m_mp.passed = false, m_mp.line = "FAIL: " + timeoutMessage(job.timeoutSeconds);
-            m_mpJob = 0;
-            continue;
-        }
-        const auto it = m_scenarioJobs.find(job.id);
-        if (it == m_scenarioJobs.end()) continue;
-        ScenarioResult& r = m_results[it->second];
-        r = parseScenarioOutput(job.output, job.exitCode);
-        r.seconds = job.seconds;
-        if (job.timedOut) r.state = ScenarioResult::State::Failed, r.failures.insert(r.failures.begin(), timeoutMessage(job.timeoutSeconds));
-        m_scenarioJobs.erase(it);
+    if (!m_jobs.takeFinished()) return;
+    if (m_jobs.key() == m_mpRun) {
+        m_mp = mpTestResult(m_jobs.output(), m_jobs.exitCode(), m_jobs.seconds(), m_jobs.timedOut() ? m_jobs.timeoutSeconds() : 0);
+        m_mpRun.clear();
+    } else if (const auto it = m_scenarioRuns.find(m_jobs.key()); it != m_scenarioRuns.end()) {
+        m_results[it->second] = scenarioResult(m_jobs.output(), m_jobs.exitCode(), m_jobs.seconds(), m_jobs.timedOut() ? m_jobs.timeoutSeconds() : 0);
+        m_scenarioRuns.erase(it);
     }
+    m_jobs.startNext();
 }
 
 void App::checkBuild(double dt) {
@@ -946,7 +960,7 @@ void App::checkBuild(double dt) {
 }
 
 bool App::hasResults() const {
-    if (m_runner.busy()) return false;
+    if (m_jobs.running()) return false;
     return m_mp.done || std::any_of(m_scenarios.begin(), m_scenarios.end(), [this](const std::string& f) {
                const auto it = m_results.find(f);
                return it != m_results.end() && (it->second.state == ScenarioResult::State::Passed || it->second.state == ScenarioResult::State::Failed);
@@ -996,7 +1010,7 @@ void App::drawTests() {
     if (mkkit::actionButton(kIconPlay, tr("Run All"), {.primary = true, .iconFont = iconFont})) runAll();
     ImGui::EndDisabled();
     ImGui::SameLine();
-    ImGui::BeginDisabled(!m_runner.busy());
+    ImGui::BeginDisabled(!m_jobs.running());
     if (mkkit::actionButton(kIconStop, tr("Stop"), {.iconFont = iconFont})) stopRuns();
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", tr("Stops the running test and cancels the waiting ones"));
@@ -1061,13 +1075,13 @@ void App::drawTests() {
     ImGui::InputInt(tr("ticks"), &m_mpTicks, 300);
     m_mpTicks = std::clamp(m_mpTicks, 60, 100000);
     form::sameLineIfFits(ImGui::GetFontSize() * 3 + ImGui::CalcTextSize(tr("Run mp_test")).x + ImGui::GetStyle().FramePadding.x * 2.0f);
-    ImGui::BeginDisabled(m_mpJob != 0);
+    ImGui::BeginDisabled(!m_mpRun.empty());
     if (mkkit::actionButton(kIconPlay, tr("Run mp_test"), {.iconFont = iconFont})) runMpTest();
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
         ImGui::SetTooltip("%s", tr("Host + clients with bot input on this PC, headless: passes when every peer has the same state hash"));
     if (!m_mp.line.empty()) {
-        const ScenarioResult::State state = m_mpJob != 0 ? ScenarioResult::State::Running
+        const ScenarioResult::State state = !m_mpRun.empty() ? ScenarioResult::State::Running
                                             : m_mp.passed ? ScenarioResult::State::Passed
                                                           : ScenarioResult::State::Failed;
         ImGui::PushStyleColor(ImGuiCol_Text, stateColor(state));

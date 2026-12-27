@@ -175,13 +175,14 @@ std::string lastError(const std::string& log) {
 }
 
 void findCrashSite(Report& r, const std::vector<uint8_t>& dump) {
-    std::string reason, code;
+    std::string reason, code, place;
     for (const std::string& line : mkcontract::splitLines(r.crash)) {
         const size_t eq = line.find('=');
         if (eq == std::string::npos) continue;
         const std::string key = mkcontract::trim(line.substr(0, eq)), value = mkcontract::trim(line.substr(eq + 1));
         if (key == "exception") reason = value, code = value;
         if (key == "signal") reason = "signal " + value;
+        if (key == "place") place = value;
     }
     DumpSite site;
     const bool abort = reason.find("(abort)") != std::string::npos; // raised by the engine's handler: the address is always Windows' RaiseException
@@ -193,6 +194,12 @@ void findCrashSite(Report& r, const std::vector<uint8_t>& dump) {
         r.crashSite = hexText(site.code) + " at " + place;
         // Inside a Windows library (memcpy, heap checks) the place says nothing about who called it
         if (path.find("\\windows\\") == std::string::npos) r.crashKey = r.crashSite + " " + hexText(site.stamp);
+        return;
+    }
+    // A tool's report outside Windows (MkKit Crash.h) names the place itself, but not the build: its version stands in for that
+    if (!place.empty()) {
+        r.crashSite = reason + " at " + place;
+        r.crashKey = r.crashSite + " " + r.value("version");
         return;
     }
     const std::string error = lastError(r.log);
