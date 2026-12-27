@@ -21,6 +21,11 @@ Loader::~Loader() {
     m_thread.join();
 }
 
+void Loader::setSymbols(SymbolSource symbols) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_symbols = std::move(symbols);
+}
+
 void Loader::load(std::vector<Entry> entries) {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_waiting.assign(std::make_move_iterator(entries.begin()), std::make_move_iterator(entries.end()));
@@ -67,9 +72,11 @@ void Loader::loop() {
             m_waiting.pop_front();
         }
         m_reading = true;
+        const SymbolSource symbols = m_symbols;
         lock.unlock();
         try {
             loadReport(entry, next.report);
+            resolveCrash(next.report, symbols);
             const std::vector<uint8_t> png = std::exchange(next.report.screenshot, {});
             if (next.picked && !png.empty())
                 if (SDL_IOStream* io = SDL_IOFromConstMem(png.data(), png.size())) next.screenshot.reset(SDL_LoadPNG_IO(io, true));

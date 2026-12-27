@@ -4,7 +4,7 @@
 #   cmake -S . -B build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build/linux && ctest --test-dir build/linux   (build/<os>: windows, linux, macos)
 #   cmake --install build --prefix "%LOCALAPPDATA%\MealKit\tools\qa"   (the editor's [Tools] menu finds it there)
 cmake_minimum_required(VERSION 3.25)
-project(mkqa VERSION 0.6.0 LANGUAGES C CXX)
+project(mkqa VERSION 0.7.0 LANGUAGES C CXX)
 
 option(MKQA_BUILD_TOOL "Build the MkQA window (SDL3 + Dear ImGui)" ON)
 
@@ -13,10 +13,12 @@ set(MKCONTRACT_BUILD_TESTS OFF)
 add_subdirectory(third_party/mkcontract)
 
 # Data layer (no window, used by tests)
-add_library(mkqa STATIC include/mkqa/Reports.h src/Reports.cpp include/mkqa/Tests.h src/Tests.cpp src/Inflate.h src/Inflate.cpp src/Strings.h src/Strings.cpp)
+add_library(mkqa STATIC include/mkqa/Reports.h src/Reports.cpp include/mkqa/Tests.h src/Tests.cpp include/mkqa/Symbols.h src/Symbols.cpp include/mkqa/Triage.h src/Triage.cpp
+    include/mkqa/Scenarios.h src/Scenarios.cpp include/mkqa/Runner.h src/Runner.cpp include/mkqa/History.h src/History.cpp src/Inflate.h src/Inflate.cpp src/Strings.h src/Strings.cpp)
 target_include_directories(mkqa PUBLIC include src)
 target_include_directories(mkqa SYSTEM PRIVATE third_party/stb) # stb_image.h: only its deflate reader
-target_link_libraries(mkqa PUBLIC mkcontract mkkit_strings)
+find_package(Threads REQUIRED)
+target_link_libraries(mkqa PUBLIC mkcontract mkkit_strings mkkit_jobs Threads::Threads)
 target_compile_features(mkqa PUBLIC cxx_std_20)
 
 if(MKQA_BUILD_TOOL)
@@ -39,7 +41,7 @@ if(MKQA_BUILD_TOOL)
         target_compile_options(mkqa_imgui PRIVATE /utf-8)
     endif()
 
-    add_executable(MkQA WIN32 tool/main.cpp tool/App.h tool/App.cpp tool/Loader.h tool/Loader.cpp)
+    add_executable(MkQA WIN32 tool/main.cpp tool/Cli.h tool/Cli.cpp tool/App.h tool/App.cpp tool/AppReports.cpp tool/AppTests.cpp tool/Loader.h tool/Loader.cpp)
     target_link_libraries(MkQA PRIVATE mkqa mkqa_imgui mkkit_sdl_app mkkit_jobs SDL3::SDL3-static)
     target_compile_definitions(MkQA PRIVATE MKQA_VERSION="${PROJECT_VERSION}")
     set_target_properties(MkQA PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
@@ -119,7 +121,7 @@ if(TARGET MkQA)
     install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/tool/res/MkQA.png DESTINATION .)
     add_custom_command(TARGET MkQA POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_SOURCE_DIR}/tool/res/MkQA.png $<TARGET_FILE_DIR:MkQA>) # in the packaged bin folder
 endif()
-if(WIN32)
+if(WIN32 AND TARGET MkQA)
     target_sources(MkQA PRIVATE tool/res/MkQA.rc) # app icon (engine docs/TOOL_DESIGN.md section 5)
     # rc.exe reports no dependencies: without this a regenerated icon never reaches the exe
     set_source_files_properties(tool/res/MkQA.rc PROPERTIES OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tool/res/MkQA.ico")

@@ -1,0 +1,394 @@
+#include "Cli.h"
+
+#include "mkqa/History.h"
+#include "mkqa/Reports.h"
+#include "mkqa/Runner.h"
+#include "mkqa/Tests.h"
+#include "mkqa/Triage.h"
+
+#include <mkcontract/Files.h>
+#include <mkcontract/User.h>
+
+#include <mkkit/Jobs.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <set>
+#include <thread>
+#include <utility>
+
+namespace mkqa::tool {
+namespace {
+
+std::vector<std::string> commaList(const std::string& s) {
+    std::vector<std::string> out;
+    for (size_t at = 0; at <= s.size();) {
+        const size_t end = std::min(s.find(',', at), s.size());
+        if (end > at) out.push_back(s.substr(at, end - at));
+        at = end + 1;
+    }
+    return out;
+}
+std::vector<uint32_t> numbers(const std::string& s) {
+    std::vector<uint32_t> out;
+    for (const double v : numberList(s)) out.push_back(static_cast<uint32_t>(std::max(0.0, v)));
+    return out;
+}
+
+// "90", "90s", "10m", "2h"
+double secondsOf(const std::string& s) {
+    char* end = nullptr;
+    const double v = std::strtod(s.c_str(), &end);
+    return *end == 'h' ? v * 3600.0 : *end == 'm' ? v * 60.0 : v;
+}
+
+bool openProject(const std::string& projectArg, Project& project) {
+    std::string directory = projectArg;
+    if (directory.empty()) {
+        const std::vector<std::string> recent = mkcontract::recentProjects();
+        if (!recent.empty()) directory = recent[0];
+    }
+    if (readProject(directory, project)) return true;
+    std::printf("No project (use --project <folder>)\n");
+    return false;
+}
+
+std::string gameName(const Project& project) { return project.name.empty() ? "MealKitGame" : project.name; }
+
+// The tests run what was built last
+void warnOldBuild(const Project& project, const std::string& exe) {
+    const std::string changed = newerSource(project, exe);
+    if (!changed.empty()) std::printf("warning: the build is older than the code (%s changed): this runs the old game. Build it again\n", changed.c_str());
+}
+
+std::vector<Entry> allEntries(const Project& project, const QaSettings& settings) {
+    std::vector<Entry> own = listEntries(gameFolder(project.name));
+    return settings.sharedReports.empty() ? own : mergeEntries(std::move(own), listShared(settings.sharedReports), userAtPc());
+}
+
+// A report by its name in the list, or a file from anywhere
+bool findReport(const Project& project, const QaSettings& settings, const std::string& name, Report& report) {
+    std::vector<Entry> entries = allEntries(project, settings);
+    std::erase_if(entries, [&](const Entry& e) { return e.name != name; });
+    std::string error;
+    if (Entry file; entries.empty() && fileEntry(resolveFile(project, name), file, error)) entries.push_back(file);
+    if (entries.empty()) {
+        std::printf("No report named %s\n", name.c_str());
+        return false;
+    }
+    loadReport(entries[0], report);
+    if (report.error.empty()) return true;
+    std::printf("Cannot read %s: %s\n", name.c_str(), report.error.c_str());
+    return false;
+}
+
+void printChanges(const std::vector<BuildRecord>& builds, size_t index) {
+    const std::vector<TestChange> changes = compareBuilds(builds, index);
+    bool any = false;
+    for (const TestChange& c : changes) {
+        if ((c.kind == TestChange::Kind::Same && !c.slower()) || (c.kind == TestChange::Kind::New && builds.size() == 1)) continue;
+        any = true;
+        std::printf("%-13s %s", c.kind == TestChange::Kind::Same ? "slower" : changeName(c.kind), c.id.c_str());
+        const bool bad = c.kind == TestChange::Kind::Broke || c.kind == TestChange::Kind::StillFailing;
+        if (bad && !c.since.empty()) std::printf(" (last passed in %s)", c.since.c_str());
+        if (c.slower()) std::printf(" (%.1f s, before %.1f s)", c.seconds, c.before);
+        if (!c.message.empty()) std::printf(": %s", c.message.c_str());
+        std::printf("\n");
+    }
+    if (!any) std::printf("no change since the build before\n");
+}
+
+bool writePage(const std::string& path, const std::string& page) {
+    if (mkcontract::writeFile(path, page)) return true;
+    std::printf("Cannot write %s\n", path.c_str());
+    return false;
+}
+
+int runTests(const Cli& cli) {
+    Project project;
+    if (!openProject(cli.project, project)) return 1;
+    const QaSettings settings = readQaSettings(project);
+    const std::string headless = headlessExe(project);
+    if (headless.empty()) {
+        std::printf("Build the game first: no %s_headless in %s/build/<os>/Release/bin\n", project.name.c_str(), buildRoot(project).c_str());
+        return 1;
+    }
+    std::vector<std::string> tags = cli.tags;
+    if (!cli.suite.empty()) {
+        const auto it = std::find_if(settings.suites.begin(), settings.suites.end(), [&](const QaSettings::Suite& s) { return s.name == cli.suite; });
+        if (it == settings.suites.end()) {
+            std::printf("No suite %s in %s\n", cli.suite.c_str(), mkcontract::joinPath(qaFolder(project), "settings.txt").c_str());
+            return 1;
+        }
+        tags.insert(tags.end(), it->tags.begin(), it->tags.end());
+    }
+    warnOldBuild(project, headless);
+    const auto named = [&](const std::string& id) {
+        return cli.names.empty() || std::any_of(cli.names.begin(), cli.names.end(), [&](const std::string& n) { return id.find(n) != std::string::npos; });
+    };
+
+    RunSettings run;
+    run.retries = cli.retry >= 0 ? static_cast<unsigned>(cli.retry) : settings.retries;
+    run.repeat = cli.repeat, run.soakSeconds = cli.soak, run.timeoutSeconds = cli.timeout;
+    std::vector<RunTask> tasks;
+    std::map<std::string, TestResult> done; // by id
+    std::vector<std::string> order;
+    const auto add = [&](bool ok, RunTask task, const std::string& error) {
+        order.push_back(task.id);
+        if (ok) {
+            tasks.push_back(std::move(task));
+            return;
+        }
+        TestResult& r = done[task.id];
+        r.id = task.id, r.file = task.file, r.state = TestState::Failed, r.failures = {error};
+    };
+    RunTask task;
+    std::string error;
+    for (const TestItem& item : testItems(listScenarios(project)))
+        if (tagsMatch(item.tags, tags) && named(item.id)) {
+            const bool ok = scenarioTask(project, headless, item, run, task, error);
+            add(ok, task, error);
+        }
+    for (unsigned i = 0; i < cli.random; ++i) {
+        RandomInput input{cli.seed + i, cli.players, cli.ticks ? cli.ticks : 1800, cli.scene};
+        if (!named(randomName(input))) continue;
+        const bool ok = randomTask(project, headless, input, run, task, error);
+        add(ok, task, error);
+    }
+    if (cli.mpTest)
+        for (const MpCase& c : mpMatrix(cli.ticks, cli.clients, cli.lag, cli.jitter, cli.loss))
+            if (named(mpCaseName(c))) add(true, mpTask(project, c, run), {});
+    if (order.empty()) {
+        std::printf("No tests to run\n");
+        return cli.names.empty() && tags.empty() ? 0 : 1; // a name or tag that finds nothing is a typing mistake
+    }
+
+    // In the order of the list, each as soon as the ones before it are there
+    int failed = 0, flaky = 0;
+    size_t printed = 0;
+    std::vector<TestCase> cases;
+    std::vector<TestResult> results;
+    const auto print = [&] {
+        for (; printed < order.size(); ++printed) {
+            const auto it = done.find(order[printed]);
+            if (it == done.end()) return;
+            const TestResult& r = it->second;
+            const bool ok = r.state != TestState::Failed;
+            failed += !ok, flaky += r.state == TestState::Flaky;
+            std::printf("%s ", r.state == TestState::Flaky ? "FLAKY" : ok ? "ok  " : "FAIL");
+            if (r.file.empty() && r.runs == 1) std::printf("%s %s", r.id.c_str(), ok ? mpTestResult(r.output, 0, 0, 0).line.c_str() : "");
+            else if (r.file.empty()) std::printf("%s", r.id.c_str());
+            else if (r.id == mkcontract::utf8Of(mkcontract::pathOf(r.file).stem())) std::printf("%s checks=%u", r.file.c_str(), r.checks);
+            else std::printf("%s checks=%u", r.id.c_str(), r.checks);
+            if (r.runs > 1) std::printf(" runs=%u failed=%u", r.runs, r.failedRuns);
+            std::printf("\n");
+            for (const std::string& line : r.failures) std::printf("     %s\n", line.c_str());
+            if (!ok && r.id.rfind("random ", 0) == 0) std::printf("     to run it again: %s\n", r.file.c_str());
+            std::fflush(stdout);
+            cases.push_back(testCase(r));
+            results.push_back(r);
+        }
+    };
+    Runner runner;
+    runner.add(std::move(tasks), cli.jobs >= 0 ? static_cast<unsigned>(cli.jobs) : settings.jobs);
+    for (;;) {
+        const bool last = runner.left() == 0;
+        for (TestResult& r : runner.take())
+            if (r.ended()) done[r.id] = std::move(r);
+        print();
+        if (last) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    std::printf("%zu passed, %d flaky, %d failed\n", results.size() - static_cast<size_t>(failed + flaky), flaky, failed);
+
+    int code = failed || (flaky && cli.failOnFlaky) ? 1 : 0;
+    if (!cli.junit.empty() && !writePage(cli.junit, junitXml(gameName(project), cases))) code = 1;
+    if (cli.noResults && cli.html.empty()) return code;
+    std::string build;
+    for (const TestResult& r : results)
+        if (build.empty()) build = r.build;
+    if (build.empty()) build = askBuild(headless); // only mp_test ran: its games write to files
+    const BuildRecord mine = buildOf(build, headless);
+    const bool ownFolder = !cli.results.empty() || !settings.results.empty();
+    const std::string folder = cli.results.empty() ? resultsFolder(project, settings) : cli.results;
+    if (!cli.noResults && !keepResults(folder, mine, results, ownFolder ? 0 : kKeptBuilds, error)) {
+        std::printf("Cannot keep the results: %s\n", error.c_str());
+        code = 1;
+    }
+    const std::vector<BuildRecord> builds = readResults(folder);
+    for (size_t i = 0; i < builds.size() && !cli.noResults; ++i)
+        if (builds[i].id == mine.id && builds[i].commit == mine.commit && builds[i].version == mine.version && builds[i].system == mine.system && builds.size() > 1) {
+            std::printf("\nbuild %s:\n", builds[i].label().c_str());
+            printChanges(builds, i);
+        }
+    if (!cli.html.empty() && !writePage(cli.html, htmlReport(gameName(project), builds))) code = 1;
+    std::fflush(stdout);
+    return code;
+}
+
+int printHistory(const Cli& cli) {
+    Project project;
+    if (cli.results.empty() && !openProject(cli.project, project)) return 1;
+    if (!cli.results.empty() && !cli.project.empty()) readProject(cli.project, project);
+    const std::vector<BuildRecord> builds = readResults(cli.results.empty() ? resultsFolder(project, readQaSettings(project)) : cli.results);
+    for (const BuildRecord& b : builds) {
+        const auto count = [&](TestState s) { return static_cast<int>(std::count_if(b.tests.begin(), b.tests.end(), [&](const TestRecord& t) { return t.state == s; })); };
+        std::printf("%s  %s  %s  %d passed, %d flaky, %d failed\n", b.last.c_str(), b.label().c_str(), b.system.c_str(), count(TestState::Passed), count(TestState::Flaky), count(TestState::Failed));
+    }
+    if (builds.empty()) std::printf("No test results yet\n");
+    else {
+        std::printf("\nbuild %s:\n", builds.back().label().c_str());
+        printChanges(builds, builds.size() - 1);
+    }
+    return cli.html.empty() || writePage(cli.html, htmlReport(gameName(project), builds)) ? 0 : 1;
+}
+
+int makeScenario(const Cli& cli) {
+    Project project;
+    Report report;
+    if (!openProject(cli.project, project) || !findReport(project, readQaSettings(project), cli.makeScenario, report)) return 1;
+    const std::string headless = headlessExe(project);
+    std::string path, error;
+    if (headless.empty()) error = "the game's headless executable isn't built";
+    else if (writeScenarioFromReport(report, project, path, error)) {
+        warnOldBuild(project, headless);
+        mkkit::RunOptions options;
+        options.stop = mkkit::StopMode::Kill;
+        options.timeoutSeconds = cli.timeout ? cli.timeout : kScenarioTimeout;
+        const mkkit::RunResult run = mkkit::runProgram(scenarioArgs(headless, path, true), options);
+        const ScenarioResult r = scenarioResult(run.output, run.exitCode, 0.0, run.timedOut ? options.timeoutSeconds : 0);
+        const bool ok = r.state == ScenarioResult::State::Passed;
+        std::printf("%s %s checks=%u\n", ok ? "saved" : "FAIL", path.c_str(), r.checks);
+        return ok ? 0 : 1;
+    }
+    std::printf("Cannot save the scenario: %s\n", error.c_str());
+    return 1;
+}
+
+int showReport(const Cli& cli, bool issue) {
+    Project project;
+    Report report;
+    if (!openProject(cli.project, project)) return 1;
+    const QaSettings settings = readQaSettings(project);
+    if (!findReport(project, settings, issue ? cli.issue : cli.show, report)) return 1;
+    resolveCrash(report, symbolSource(buildRoot(project), settings.symbols));
+    if (!issue) {
+        std::printf("%s", report.summaryText().c_str());
+        if (!report.stackProblem.empty()) std::printf("note: %s\n", report.stackProblem.c_str());
+        const Triage t = readTriage(report.entry);
+        if (t.touched()) std::printf("status: %s%s%s\n", statusName(t.status), t.fixedIn.empty() ? "" : " in ", t.fixedIn.c_str());
+        if (!t.owner.empty()) std::printf("owner: %s\n", t.owner.c_str());
+        if (!t.issue.empty()) std::printf("issue: %s\n", t.issue.c_str());
+        if (!t.note.empty()) std::printf("note: %s\n", t.note.c_str());
+        for (const std::string& f : attachedFiles(report.entry)) std::printf("file: %s\n", f.c_str());
+        return 0;
+    }
+    const std::string title = issueTitle(report), body = issueBody(report);
+    std::printf("%s\n\n%s\n", title.c_str(), body.c_str());
+    if (!settings.github.empty()) std::printf("\n%s\n", newIssueUrl(settings.github, title, body).c_str());
+    return 0;
+}
+
+// --list: the reports of this PC and of the shared folder, or only --file
+int printList(const Cli& cli) {
+    Project project;
+    if (!openProject(cli.project, project)) return 1;
+    const QaSettings settings = readQaSettings(project);
+    std::printf("game: %s %s\n", project.name.c_str(), gameFolder(project.name).c_str());
+    std::vector<Report> reports;
+    std::vector<Entry> entries;
+    if (cli.file.empty()) {
+        entries = allEntries(project, settings);
+    } else {
+        std::string error;
+        if (!fileEntry(resolveFile(project, cli.file), entries.emplace_back(), error)) {
+            std::printf("Cannot open %s: %s\n", cli.file.c_str(), error.c_str());
+            return 1;
+        }
+    }
+    const SymbolSource symbols = symbolSource(buildRoot(project), settings.symbols);
+    std::vector<Triage> triage;
+    for (const Entry& e : entries) {
+        loadReport(e, reports.emplace_back());
+        resolveCrash(reports.back(), symbols);
+        triage.push_back(readTriage(e));
+    }
+    for (size_t i = 0; i < reports.size(); ++i) {
+        const Report& r = reports[i];
+        const Entry& e = r.entry;
+        std::printf("%s %s", kindName(e.kind), e.name.c_str());
+        if (!e.from.empty()) std::printf(" from %s", e.from.c_str());
+        if (!r.error.empty()) std::printf(" error: %s", r.error.c_str());
+        if (r.recording.valid) std::printf(" players %u ticks %u", r.recording.players, r.recording.ticks);
+        if (!r.value("tick").empty()) std::printf(" tick %s", r.value("tick").c_str());
+        if (!r.value("note").empty()) std::printf(" note \"%s\"", r.value("note").c_str());
+        if (!r.crashSite.empty()) std::printf(" crash \"%s\" same %zu", r.crashSite.c_str(), sameCrash(reports, i).size());
+        const GroupTriage group = groupTriage(reports, triage, i);
+        const Triage& t = triage[group.from];
+        if (t.touched()) std::printf(" status %s", group.cameBack ? "came-back" : statusName(t.status));
+        if (!t.owner.empty()) std::printf(" owner %s", t.owner.c_str());
+        std::printf("\n");
+    }
+    std::fflush(stdout);
+    return 0;
+}
+
+} // namespace
+
+bool Cli::take(int& i, int argc, char** argv) {
+    const std::string a = argv[i];
+    const auto flag = [&](const char* name, bool& out) { return a == name ? (out = true) : false; };
+    if (flag("--list", list) || flag("--run-tests", runTests) || flag("--history", history) || flag("--mp-test", mpTest) || flag("--fail-on-flaky", failOnFlaky) ||
+        flag("--no-results", noResults))
+        return true;
+    if (i + 1 >= argc) return false;
+    const std::string v = argv[i + 1];
+    const auto number = [&] { return static_cast<unsigned>(std::strtoul(v.c_str(), nullptr, 10)); };
+    const auto append = [&](std::vector<std::string>& to) {
+        for (std::string& s : commaList(v)) to.push_back(std::move(s));
+    };
+    if (a == "--project") project = v;
+    else if (a == "--file") file = v;
+    else if (a == "--show") show = v;
+    else if (a == "--issue") issue = v;
+    else if (a == "--make-scenario") makeScenario = v;
+    else if (a == "--junit") junit = v;
+    else if (a == "--html") html = v;
+    else if (a == "--results") results = v;
+    else if (a == "--timeout") timeout = number();
+    else if (a == "--test") append(names);
+    else if (a == "--tag") append(tags);
+    else if (a == "--suite") suite = v;
+    else if (a == "--jobs") jobs = static_cast<int>(number());
+    else if (a == "--retry") retry = static_cast<int>(number());
+    else if (a == "--repeat") repeat = std::max(1u, number());
+    else if (a == "--soak") soak = secondsOf(v);
+    else if (a == "--random") random = number();
+    else if (a == "--seed") seed = std::strtoull(v.c_str(), nullptr, 10);
+    else if (a == "--players") players = number();
+    else if (a == "--ticks") ticks = number();
+    else if (a == "--scene") scene = v;
+    else if (a == "--clients") clients = numbers(v);
+    else if (a == "--lag") lag = numbers(v);
+    else if (a == "--jitter") jitter = numbers(v);
+    else if (a == "--loss") loss = numberList(v);
+    else return false;
+    ++i;
+    return true;
+}
+
+int Cli::run() {
+    if (project.empty() && !file.empty()) project = projectAbove(file);
+    if (list) return printList(*this);
+    if (runTests) return mkqa::tool::runTests(*this);
+    if (history) return printHistory(*this);
+    if (!show.empty()) return showReport(*this, false);
+    if (!issue.empty()) return showReport(*this, true);
+    return mkqa::tool::makeScenario(*this);
+}
+
+} // namespace mkqa::tool

@@ -135,7 +135,7 @@ bool parseStamp(const std::string& name, std::string& stamp, uint32_t& n) {
     return true;
 }
 
-void addFolder(std::vector<std::pair<Entry, uint32_t>>& out, const std::string& folder, const char* extension, Kind kind) {
+void addFolder(std::vector<Entry>& out, const std::string& folder, const char* extension, Kind kind) {
     std::error_code ec;
     for (fs::directory_iterator it(mkcontract::pathOf(folder), ec), end; !ec && it != end; it.increment(ec)) {
         if (!it->is_regular_file(ec)) continue;
@@ -146,10 +146,9 @@ void addFolder(std::vector<std::pair<Entry, uint32_t>>& out, const std::string& 
         e.path = mkcontract::utf8Of(p);
         e.name = mkcontract::utf8Of(p.stem());
         e.bytes = static_cast<uint64_t>(it->file_size(ec));
-        uint32_t n = 0;
-        if (!parseStamp(e.name, e.stamp, n)) e.stamp.clear();
+        e.stamp = stampOf(e.name);
         if (e.name == "new" || e.name == "current") continue; // the engine's half-written zip / the match being recorded
-        out.emplace_back(std::move(e), n);
+        out.push_back(std::move(e));
     }
 }
 
@@ -174,24 +173,47 @@ std::string lastError(const std::string& log) {
     return {};
 }
 
+// The same kind of crash on every system: Windows names the exception, the others the signal
+std::string reasonClass(const std::string& reason) {
+    if (reason.rfind("c0000005", 0) == 0 || reason == "signal 11" || reason == "signal 10" || reason == "signal 7") return "bad address";
+    if (reason.find("(abort)") != std::string::npos || reason == "signal 6") return "abort";
+    return reason;
+}
+
+// The place and the key by the call stack. false: it says nothing about the game's own code
+bool siteFromStack(Report& r) {
+    const std::string key = stackKey(r.stack);
+    const StackFrame* frame = crashFrame(r.stack);
+    if (key.empty() || !frame) return false;
+    // On Windows an abort runs through the C runtime inside the game itself: without names every one of them looks the same
+    if (frame->places.empty() && r.crashReason.find("(abort)") != std::string::npos) return false;
+    r.crashSite = r.crashReason + " at " + frameText(*frame);
+    if (const std::string error = reasonClass(r.crashReason) == "abort" ? lastError(r.log) : std::string(); !error.empty()) r.crashSite += ": " + error;
+    r.crashKey = reasonClass(r.crashReason) + " at " + key;
+    return true;
+}
+
 void findCrashSite(Report& r, const std::vector<uint8_t>& dump) {
-    std::string reason, code, place;
+    std::string& reason = r.crashReason;
+    std::string place;
     for (const std::string& line : mkcontract::splitLines(r.crash)) {
+        if (line == "stack:") break;
         const size_t eq = line.find('=');
         if (eq == std::string::npos) continue;
         const std::string key = mkcontract::trim(line.substr(0, eq)), value = mkcontract::trim(line.substr(eq + 1));
-        if (key == "exception") reason = value, code = value;
+        if (key == "exception") reason = value;
         if (key == "signal") reason = "signal " + value;
         if (key == "place") place = value;
     }
+    r.stack = parseStack(r.crash);
+    if (!r.stack.build.empty() && siteFromStack(r)) return; // reports of the engine since 0.9.66
     DumpSite site;
     const bool abort = reason.find("(abort)") != std::string::npos; // raised by the engine's handler: the address is always Windows' RaiseException
     if (!abort && readDumpSite(dump, site) && !site.module.empty()) {
         std::string path = site.module;
         for (char& c : path)
             if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-        const std::string place = site.module.substr(site.module.find_last_of("\\/") + 1) + "+0x" + hexText(site.offset);
-        r.crashSite = hexText(site.code) + " at " + place;
+        r.crashSite = hexText(site.code) + " at " + site.module.substr(site.module.find_last_of("\\/") + 1) + "+0x" + hexText(site.offset);
         // Inside a Windows library (memcpy, heap checks) the place says nothing about who called it
         if (path.find("\\windows\\") == std::string::npos) r.crashKey = r.crashSite + " " + hexText(site.stamp);
         return;
@@ -349,21 +371,36 @@ const char* kindName(Kind kind) {
     return "?";
 }
 
+std::string stampOf(const std::string& name) {
+    std::string stamp;
+    uint32_t n = 0;
+    return parseStamp(name, stamp, n) ? stamp : std::string();
+}
+
+void sortEntries(std::vector<Entry>& entries) {
+    const auto key = [](const Entry& e) {
+        std::string stamp;
+        uint32_t n = 0;
+        parseStamp(e.name, stamp, n);
+        return std::pair(e.name.substr(0, std::min(e.name.size(), kStampLength)), n);
+    };
+    std::vector<std::pair<std::pair<std::string, uint32_t>, Entry>> all;
+    for (Entry& e : entries) {
+        auto k = key(e);
+        all.emplace_back(std::move(k), std::move(e));
+    }
+    std::stable_sort(all.begin(), all.end(), [](const auto& a, const auto& b) { return a.first != b.first ? a.first > b.first : a.second.kind < b.second.kind; });
+    entries.clear();
+    for (auto& [k, e] : all) entries.push_back(std::move(e));
+}
+
 std::vector<Entry> listEntries(const std::string& gameFolder) {
-    std::vector<std::pair<Entry, uint32_t>> all;
+    std::vector<Entry> all;
     addFolder(all, mkcontract::joinPath(gameFolder, "bugreports"), ".zip", Kind::Bug);
     addFolder(all, mkcontract::joinPath(gameFolder, "crash"), ".zip", Kind::Crash);
     addFolder(all, mkcontract::joinPath(gameFolder, "replays"), ".rec", Kind::Replay);
-    std::stable_sort(all.begin(), all.end(), [](const auto& a, const auto& b) {
-        const std::string sa = a.first.name.substr(0, std::min(a.first.name.size(), kStampLength));
-        const std::string sb = b.first.name.substr(0, std::min(b.first.name.size(), kStampLength));
-        if (sa != sb) return sa > sb;
-        if (a.second != b.second) return a.second > b.second;
-        return a.first.kind < b.first.kind;
-    });
-    std::vector<Entry> out;
-    for (auto& [e, n] : all) out.push_back(std::move(e));
-    return out;
+    sortEntries(all);
+    return all;
 }
 
 bool fileEntry(const std::string& path, Entry& out, std::string& error) {
@@ -384,8 +421,7 @@ bool fileEntry(const std::string& path, Entry& out, std::string& error) {
     out.path = path;
     out.name = mkcontract::utf8Of(p.stem());
     out.bytes = static_cast<uint64_t>(fs::file_size(p, ec));
-    uint32_t n = 0;
-    if (!parseStamp(out.name, out.stamp, n)) out.stamp.clear();
+    out.stamp = stampOf(out.name);
     out.kind = Kind::Replay;
     if (extension == ".rec") return true;
     out.kind = Kind::Bug;
@@ -409,7 +445,8 @@ std::string Report::summaryText() const {
     for (const auto& [k, v] : info) s += k + " = " + v + "\n";
     if (recording.valid)
         s += "recording = " + std::to_string(recording.players) + " player(s), " + std::to_string(recording.ticks) + " tick(s)\n";
-    if (!crash.empty()) s += "\n" + crash + (crash.back() == '\n' ? "" : "\n");
+    if (!crash.empty()) s += "\n" + crash.substr(0, crash.find("\nstack:")) + "\n";
+    if (!stack.frames.empty()) s += "\ncall stack:\n" + stackText(stack);
     return s;
 }
 
@@ -447,6 +484,7 @@ bool loadReport(const Entry& entry, Report& out) {
             out.log = text(f.data);
         } else if (f.name == "crash.txt") {
             out.crash = text(f.data);
+            out.entry.kind = Kind::Crash; // a loose zip in a shared folder doesn't say so by its folder
         } else if (f.name == "screenshot.png") {
             out.screenshot = std::move(f.data);
             out.hasScreenshot = true;
@@ -458,7 +496,38 @@ bool loadReport(const Entry& entry, Report& out) {
             out.recording = readRecording(f.data);
         }
     }
-    if (entry.kind == Kind::Crash) findCrashSite(out, dump);
+    if (out.entry.kind == Kind::Crash) findCrashSite(out, dump);
+    return true;
+}
+
+void resolveCrash(Report& r, const SymbolSource& symbols) {
+    if (r.stack.build.empty() || r.stack.frames.empty()) return; // an older engine, or a tool's report
+    resolveStack(symbols, r.stack, r.stackProblem);
+    siteFromStack(r);
+}
+
+bool dumpForDebugger(const Report& report, const SymbolSource& symbols, std::string& path, std::string& error) {
+    std::vector<ZipEntry> files;
+    bool repacked = false;
+    if (!readReportFiles(report.entry.path, files, repacked, error)) return false;
+    const auto dump = std::find_if(files.begin(), files.end(), [](const ZipEntry& f) { return f.name == "crash.dmp"; });
+    if (dump == files.end()) {
+        error = "the report has no crash.dmp";
+        return false;
+    }
+    std::error_code ec;
+    const fs::path folder = fs::temp_directory_path(ec) / "mkqa" / mkcontract::pathOf(report.entry.name);
+    path = mkcontract::utf8Of(folder / mkcontract::pathOf(report.entry.name + ".dmp"));
+    if (ec || !mkcontract::writeFile(path, std::string_view(reinterpret_cast<const char*>(dump->data.data()), dump->data.size()))) {
+        error = "cannot write " + path;
+        return false;
+    }
+    const std::string program = findSymbols(symbols, report.stack.module, report.stack.build);
+    if (program.empty()) return true; // the debugger opens it without names
+    const fs::path exe = mkcontract::pathOf(program);
+    fs::path pdb = exe;
+    pdb.replace_extension(".pdb");
+    for (const fs::path& f : {exe, pdb}) fs::copy_file(f, folder / f.filename(), fs::copy_options::update_existing, ec);
     return true;
 }
 
@@ -604,15 +673,6 @@ bool editorFile(const Report& report, std::string& path, std::string& error) {
 
 std::vector<std::string> editorReplayArgs(const std::string& editor, const Project& project, const std::string& file) {
     return {editor, "--project", project.directory, "--replay", file};
-}
-
-bool removeEntry(const Entry& entry, std::string& error) {
-    std::error_code ec;
-    if (!fs::remove(mkcontract::pathOf(entry.path), ec)) {
-        error = ec ? ec.message() : "no such file";
-        return false;
-    }
-    return true;
 }
 
 } // namespace mkqa

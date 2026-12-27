@@ -32,6 +32,7 @@ public:
     Loader();
     ~Loader();
 
+    void setSymbols(SymbolSource symbols); // for the names in the call stacks of crashes, of what is read from now on
     void load(std::vector<Entry> entries); // in this order, instead of the ones still waiting
     void pick(const Entry& entry);         // next, instead of the pick still waiting
     std::vector<Loaded> takeLoaded();
@@ -44,6 +45,7 @@ private:
     mutable std::mutex m_mutex;
     std::condition_variable m_wake, m_idle;
     std::deque<Entry> m_waiting;
+    SymbolSource m_symbols;
     std::optional<Entry> m_pick;
     std::vector<Loaded> m_loaded;
     bool m_reading = false;
