@@ -128,7 +128,7 @@ void App::refreshTests() {
     std::string key;
     for (const std::string& f : files) {
         std::error_code ec;
-        key += f + "|" + std::to_string(std::filesystem::last_write_time(mkcontract::pathOf(f), ec).time_since_epoch().count()) + "\n";
+        key += f + "|" + std::to_string(static_cast<long long>(std::filesystem::last_write_time(mkcontract::pathOf(f), ec).time_since_epoch().count())) + "\n"; // 128 bits on macOS
     }
     m_checklists = readChecklists(m_project);
     if (key == m_itemsKey) return;
