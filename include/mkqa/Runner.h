@@ -14,6 +14,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace mkqa {
@@ -76,6 +77,15 @@ long long firstDifference(const std::string& a, const std::string& b);
 
 // One task on this thread. progress: after every run but the last
 TestResult runTask(const RunTask& task, const std::function<bool()>& stopRequested, const std::function<void(const TestResult&)>& progress = {});
+
+// The state's fields a check can name, with their values as a check writes them, after the tick of a scenario: from the solo bot's run, or from its
+// recording. folder: the one the scenario is in, where its recording is looked for
+struct StateFields {
+    std::vector<std::pair<std::string, std::string>> list;
+    std::string build; // like TestResult::build
+    std::string error; // why the list is empty
+};
+StateFields readStateFields(const Project& project, const std::string& headless, const ScenarioDoc& doc, const std::string& folder, uint32_t tick);
 
 std::string askBuild(const std::string& headless); // TestResult::build from the game itself: runs one tick of it
 

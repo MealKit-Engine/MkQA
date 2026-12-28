@@ -6,6 +6,7 @@
 #include <mkcontract/Text.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -269,6 +270,56 @@ bool tagsMatch(const std::vector<std::string>& tags, const std::vector<std::stri
     return !asked || has;
 }
 
+std::string pathFrom(const std::string& folder, const std::string& file) {
+    std::error_code ec;
+    const fs::path to = fs::absolute(mkcontract::pathOf(folder), ec).lexically_normal();
+    std::string way = mkcontract::utf8Of(fs::absolute(mkcontract::pathOf(file), ec).lexically_normal().lexically_relative(to));
+    std::replace(way.begin(), way.end(), '\\', '/');
+    return way;
+}
+
+std::vector<mkcontract::Finding> writeFindings(const Project& project, const std::string& file, const std::string& text) {
+    std::vector<mkcontract::Finding> out;
+    const auto lineOf = [](size_t line) { return static_cast<int>(line) + 1; };
+    if (file.find('/') != std::string::npos) out.push_back({true, 0, "only the scenarios directly in tests/ are run, not those in a folder there"});
+    const ScenarioDoc doc = ScenarioDoc::parse(text);
+    for (const std::string& problem : doc.problems()) { // "line 4: ..."
+        const size_t colon = problem.find(": ");
+        out.push_back({true, std::atoi(problem.c_str() + 5), problem.substr(colon + 2)});
+    }
+    const std::vector<ScenarioDoc::Check> checks = doc.checks();
+    if (checks.empty()) out.push_back({true, 0, "no \"tick <n> <field> <op> <value>\" line: nothing would be checked"});
+
+    // Of the file itself and of its variants
+    const std::vector<ScenarioDoc::Param> params = doc.params();
+    const auto valuesOf = [&](const std::string& key) {
+        std::vector<std::string> values;
+        for (const ScenarioDoc::Param& p : params)
+            if (p.key == key) values = p.values;
+        if (values.empty() && !doc.value(key).empty()) values.push_back(doc.value(key));
+        return values;
+    };
+    const fs::path root = mkcontract::pathOf(project.directory);
+    std::error_code ec;
+    for (const std::string& inputs : valuesOf("inputs"))
+        if (!fs::is_regular_file(root / "tests" / mkcontract::pathOf(inputs), ec)) out.push_back({true, 0, "no recording tests/" + inputs});
+    for (const std::string& scene : valuesOf("scene")) {
+        fs::path path = root / "assets" / mkcontract::pathOf(scene);
+        if (const size_t end = scene.find('/', 8); scene.rfind("modules/", 0) == 0 && end != std::string::npos)
+            path = root / mkcontract::pathOf(scene.substr(0, end)) / "assets" / mkcontract::pathOf(scene.substr(end + 1));
+        if (!fs::is_regular_file(path, ec)) out.push_back({false, 0, "no scene " + scene + " in the assets"});
+    }
+    if (const std::vector<std::string> ticks = valuesOf("ticks"); ticks.size() == 1 && isNumber(ticks[0])) {
+        const double end = std::strtod(ticks[0].c_str(), nullptr); // 0: to the last check
+        for (const ScenarioDoc::Check& c : checks) {
+            const double at = std::strtod(c.check.when.c_str(), nullptr);
+            const double tick = c.check.when.ends_with('s') ? std::round(at * project.tickRate) : at;
+            if (end > 0.0 && tick >= end) out.push_back({false, lineOf(c.line), "never reached: the run ends after " + ticks[0] + " ticks (0 to " + std::to_string(static_cast<long long>(end) - 1) + ")"});
+        }
+    }
+    return out;
+}
+
 std::string workFolder(const Project& project) { return mkcontract::utf8Of(mkcontract::pathOf(buildRoot(project)) / "build" / "mkqa"); }
 
 std::string scenarioToRun(const TestItem& item, const std::string& folder, std::string& error) {
@@ -285,17 +336,12 @@ std::string scenarioToRun(const TestItem& item, const std::string& folder, std::
         else doc.setValue(key, v);
     }
     doc = ScenarioDoc::parse(doc.text() + added);
-    // The engine looks for the recording beside the scenario. Absolute paths don't work there: it always puts the folder in front
-    std::error_code ec;
-    const fs::path from = fs::absolute(mkcontract::pathOf(item.file), ec).parent_path(), to = fs::absolute(mkcontract::pathOf(folder), ec);
     if (const std::string inputs = doc.value("inputs"); !inputs.empty()) {
-        const fs::path relative = (from / mkcontract::pathOf(inputs)).lexically_normal().lexically_relative(to.lexically_normal());
-        if (relative.empty()) {
+        const std::string way = pathFrom(folder, mkcontract::utf8Of(mkcontract::pathOf(item.file).parent_path() / mkcontract::pathOf(inputs)));
+        if (way.empty()) {
             error = "the recording is on another drive than " + folder;
             return {};
         }
-        std::string way = mkcontract::utf8Of(relative);
-        std::replace(way.begin(), way.end(), '\\', '/');
         doc.setValue("inputs", way);
     }
     const std::string path = mkcontract::utf8Of(mkcontract::pathOf(folder) / mkcontract::pathOf(fileSafe(item.id) + ".scenario"));

@@ -4,7 +4,12 @@
 //   Without a window (Cli.cpp), for scripts and CI:
 //   MkQA --list [--project <folder>] [--file <file>]   the game's reports and replays, with --file only that file
 //   MkQA --show <report>    all of one report, a crash with its call stack      MkQA --issue <report>   title, text and address for a GitHub issue
+//        [--files <folder>]   with --show: also its screenshot.png, log.txt and replay.rec, there
+//   MkQA --open <report>    the editor plays its recording up to the report's tick and pauses
 //   MkQA --make-scenario <report>    tests/<kind>_<name>.scenario from a report's recording, checks filled
+//   MkQA --fields [--file tests/<name>.scenario] [--scene <file>] [--seed N] [--tick <N|2.5s>]   the state's fields a check can name, with their values
+//   MkQA --write <name>.scenario --from <text file> --project <folder> [--base <text file>] [--dry-run]   tests/<name>.scenario gets that text, checked
+//        first; --undo-write <name>.scenario --project <folder> [--dry-run] takes the last one back (mkcontract/Write.h)
 //   MkQA --run-tests   runs tests/*.scenario; exit code 1 on a failure
 //        which:   [--test <part of a name>,...] [--tag smoke,-slow] [--suite <name in qa/settings.txt>]
 //        also:    [--mp-test [--clients 1,3] [--lag 0,80] [--jitter 0,20] [--loss 0,2] [--ticks N]]   every combination

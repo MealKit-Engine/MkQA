@@ -9,6 +9,8 @@
 #include "mkqa/Reports.h"
 #include "mkqa/Triage.h"
 
+#include <mkcontract/Write.h>
+
 #include <string>
 #include <utility>
 #include <vector>
@@ -77,7 +79,14 @@ bool tagsMatch(const std::vector<std::string>& tags, const std::vector<std::stri
 std::string scenarioToRun(const TestItem& item, const std::string& folder, std::string& error);
 std::string workFolder(const Project& project); // <build root>/build/mkqa: files MkQA makes for its runs
 
-// The fields a check can name, with their values, from the game itself: "<game>_headless --exit-tick N --query"
+// What is wrong with the text of tests/<file> before --write puts it there (mkcontract/Write.h): lines the engine refuses, no checks, a recording
+// that isn't there; as warnings a scene that isn't in the assets and checks after the end of the run
+std::vector<mkcontract::Finding> writeFindings(const Project& project, const std::string& file, const std::string& text);
+
+// file as a path from folder, with /: the engine looks for a recording beside the scenario and always puts that folder in front. "": another drive
+std::string pathFrom(const std::string& folder, const std::string& file);
+
+// The fields a check can name, with their values, from the game itself (readStateFields in Runner.h runs it): "<game>_headless --exit-tick N --query"
 std::vector<std::string> fieldArgs(const std::string& headless, const ScenarioDoc& doc, uint32_t tick);
 std::vector<std::pair<std::string, std::string>> parseFields(const std::string& output);
 

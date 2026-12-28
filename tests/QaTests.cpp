@@ -543,6 +543,23 @@ void testScenarios(const fs::path& root) {
     CHECK(mkcontract::readFile(ran, variant));
     CHECK(variant == "#@ tags smoke\n#@ param seed 1 2 3\n#@ param inputs x.rec y.rec\ninputs ../../tests/y.rec\ntick 1 a == 1\nseed 1\n"); // the check keeps its line
 
+    // What --write finds
+    Project q;
+    write(dir / "mealkit.project", bytes("name Game\ntickRate 60\n"));
+    write(dir / "tests" / "x.rec", bytes("r"));
+    write(dir / "assets" / "scenes" / "one.scene", bytes("\n"));
+    CHECK(readProject(str(dir), q));
+    const auto found = [&](const char* scenario, const char* file = "new.scenario") {
+        std::string all;
+        for (const mkcontract::Finding& f : writeFindings(q, file, scenario)) all += (f.error ? "E" : "W") + std::to_string(f.line) + " " + f.text + "\n";
+        return all;
+    };
+    CHECK(found("scene scenes/one.scene\ninputs x.rec\nticks 300\ntick 299 a == 1\ntick 4.9s a == 1\n").empty());
+    CHECK(found("ticks 300\ntick 300 a == 1\ntick 5s a == 1\n").rfind("W2 never reached", 0) == 0 && found("ticks 300\ntick 5s a == 1\n").rfind("W2 ", 0) == 0);
+    CHECK(found("seed 1\n").rfind("E0 no \"tick", 0) == 0 && found("speed 2\ntick 1 a == 1\n") == "E1 unknown key speed\n");
+    CHECK(found("inputs y.rec\ntick 1 a == 1\n") == "E0 no recording tests/y.rec\n" && found("#@ param inputs x.rec z.rec\ntick 1 a == 1\n") == "E0 no recording tests/z.rec\n");
+    CHECK(found("scene scenes/two.scene\ntick 1 a == 1\n") == "W0 no scene scenes/two.scene in the assets\n" && found("tick 1 a == 1\n", "sub/a.scenario").rfind("E0 only", 0) == 0);
+
     const auto fields = parseFields("Build: x\nQUERY {\"tick\":3,\"state\":{\"tick\":\"4\",\"name\":\"a \\\"b\\\"\",\"slots[0].falls\":\"0\"},\"tuning\":{\"x\":\"1\"}}\n");
     CHECK(fields.size() == 3 && fields[1].second == "a \"b\"" && fields[2].first == "slots[0].falls" && parseFields("nothing").empty());
 

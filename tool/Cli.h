@@ -1,6 +1,8 @@
 #pragma once
 
 // MkQA without a window, for scripts and CI. The options are listed in main.cpp and in README.md
+#include <mkcontract/Write.h>
+
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -9,7 +11,11 @@ namespace mkqa::tool {
 
 struct Cli {
     std::string project, file, junit, html, results;
-    std::string show, issue, makeScenario;
+    std::string show, issue, makeScenario, open;
+    std::string files; // with show: the folder its screenshot, log and recording go to
+    bool fields = false;
+    std::string tick; // with fields: "300", "2.5s"
+    mkcontract::WriteJob write; // of tests/*.scenario
     bool list = false, runTests = false, history = false;
     // Which tests
     std::vector<std::string> names, tags;
@@ -19,6 +25,7 @@ struct Cli {
     std::vector<double> loss;
     unsigned random = 0, players = 1, ticks = 0;
     uint64_t seed = 1;
+    bool seedGiven = false;
     std::string scene;
     // How
     unsigned timeout = 0, repeat = 1;
@@ -27,7 +34,7 @@ struct Cli {
     bool failOnFlaky = false, noResults = false;
 
     bool take(int& i, int argc, char** argv);
-    bool wanted() const { return list || runTests || history || !show.empty() || !issue.empty() || !makeScenario.empty(); }
+    bool wanted() const { return list || runTests || history || !show.empty() || !issue.empty() || !makeScenario.empty() || !open.empty() || fields || write.asked(); }
     int run(); // the exit code
 };
 
