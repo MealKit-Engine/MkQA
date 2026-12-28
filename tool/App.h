@@ -1,11 +1,13 @@
 #pragma once
 
-// MkQA screen: docked panels - the game's reports and its scenario tests on the left (tabs), the chosen one on the right. Window/fonts/loop are in main.cpp.
+// MkQA screen: docked panels - the game's reports, its tests, checklists and the history of results on the left (tabs), the chosen report or
+// test on the right. App.cpp has the frame, AppReports.cpp and AppTests.cpp the panels; window/fonts/loop are in main.cpp.
 #include "Loader.h"
+#include "mkqa/History.h"
 #include "mkqa/Reports.h"
-#include "mkqa/Tests.h"
+#include "mkqa/Runner.h"
+#include "mkqa/Triage.h"
 
-#include <mkkit/Jobs.h>
 #include <mkkit/ProjectIcons.h>
 #include <mkkit/Projects.h>
 #include <mkkit/Shell.h>
@@ -13,6 +15,7 @@
 
 #include <map>
 #include <filesystem>
+#include <functional>
 #include <future>
 #include <mutex>
 #include <optional>
@@ -35,7 +38,7 @@ public:
 
     // project: --project folder (else the most recent project); select: file name to select (--select); file: a recording or report to show (--file)
     void init(const std::string& project, const std::string& select, const std::string& file, const std::string& userDir);
-    void finishLoading(); // waits for the reports being read (--command, --frames)
+    void finishLoading(); // waits for the list and the reports being read (--command, --frames)
     mkkit::Shell& shell() { return m_shell; } // command line --command, --palette
     void showCrash(const std::string& report); // of MkQA itself, the last time it ran (mkkit/CrashNotice.h)
     void showTests() { m_selectTests = true; } // --tests
@@ -51,8 +54,6 @@ private:
     const Report* selectedReport() const;
     void showFolder();
     void copyInfo(const Report& report);
-    void runAll();
-    void stopRuns();
     mkkit::Shell m_shell;
     bool m_listFocused = false; // Enter and Delete act on the focused report list
 
@@ -67,33 +68,71 @@ private:
     void takePick(mkkit::ProjectPick pick); // from the start screen or the project menu
     void drawStart();
     void drawStatusBar();
-    void refresh();
+    void refresh();   // looks at the folders again, on another thread
+    void takeScan();  // what that found
     void openFile();    // m_fileArg into the list of the project just opened
     void takeLoaded();  // what m_loader has read since the last frame
     void select(int index);
     void drawMenu();
     void layoutDocks(unsigned dockspace);
-    void drawReportsPanel();
-    void drawTestsPanel();
-    void drawDetailPanel();
     void drawNotices();
+    void drawDetailPanel();
+
+    // Reports (AppReports.cpp)
+    struct Scan {
+        std::string project;
+        std::vector<Entry> entries, shared; // shared: of the shared folder, looked at less often
+        std::unordered_map<std::string, Triage> triage;
+    };
+    void applyScan(Scan scan);
+    void decide(); // m_decided from m_triage
+    void drawReportsPanel();
     bool shown(const Report& report) const; // passes the kind chips and the search field
     void drawList();
     void drawDetail();
+    void drawTriage(const Report& report);
+    size_t triageTarget() const; // the report whose file takes a change: the newest of those that say something about the selected crash
+    void change(const std::function<void(Triage&)>& change);
     void drawDeletePopup();
+    void drawIssuePopup();
+    void startIssue(const Report& report);
     void openInEditor(const Report& report);
-    // Tests page: the project's scenario tests and mp_test (mkkit/Jobs.h runs them one at a time)
+    void openDump(const Report& report);
+    void share(const Report& report);
+
+    // Tests (AppTests.cpp)
+    void drawTestsPanel();
     void drawTests();
+    void drawRunSettings();
+    void drawRandom();
+    void drawMpTest();
     void drawTestDetail();
-    void refreshScenarios();
-    void runScenario(const std::string& file, bool updateExpected);
+    void drawChecks(const TestItem& item);
+    void drawFieldPicker(ScenarioCheck& check, bool& changed);
+    void drawTestHistory(const std::string& id);
+    void drawChecklistsPanel();
+    void drawHistoryPanel();
+    void refreshTests(); // the scenarios, their tags and the checklists
+    void refreshHistory();
+    const TestItem* selectedTest() const; // nullptr for mp_test and random input
+    std::vector<TestItem> shownTests() const;
+    void run(const std::vector<TestItem>& items);
+    void runSelected();
+    void runRandom();
     void runMpTest();
-    std::string startRun(std::string label, std::vector<std::string> args, unsigned timeoutSeconds); // the run's own name
+    void updateExpected(const std::string& file);
+    void startTasks(std::vector<RunTask> tasks);
+    void stopRuns();
+    void pollRuns();
     void saveAsScenario(const Report& report);
-    void pollJobs();
+    void editScenario(const std::function<void(ScenarioDoc&)>& edit); // the selected one: written at once, with undo
+    void stepScenario(bool back);
+    void readFields(uint32_t tick);
     void checkBuild(double dt); // is the build older than the code? (m_changedSource)
     void exportResults();       // the save dialog for the JUnit file
+    void exportHistory();       // the same for the HTML report
     void writeResults(std::string path);
+    void writeHistory(std::string path);
     bool hasResults() const;
     bool needBuild(const std::string& exe); // exe "" → status message, true
     void setStatus(const std::string& text, bool error);
@@ -106,11 +145,34 @@ private:
     bool m_remember = false; // opened projects join the suite's recent list (not in a --frames run)
     std::mutex m_dialogMutex; // the folder dialog answers on any thread
     std::string m_dialogResult;
-    std::string m_exportPath; // from the save dialog
+    std::string m_exportPath, m_historyPath; // from the save dialogs
+    std::string m_attachPath, m_sharedPath;  // from the file and folder dialogs
+    std::string m_attachTo;                  // the report the file is for
+    void pickFile(std::string App::* result); // a file dialog
+    void pickFolder(std::string App::* result, const std::string& start);
     std::string m_folder; // game folder of m_project
     std::vector<Report> m_reports;
     std::string m_listKey; // file names + sizes at the last refresh (rescanned when it changes)
-    double m_sinceScan = 0.0;
+    double m_sinceScan = 0.0, m_sinceShared = 1e9;
+    std::future<Scan> m_scan;
+    bool m_scanned = false;             // the first look at this project's folders is done
+    bool m_rescan = false, m_dropScan = false; // look again after the running scan; its triage is older than a change made here
+    std::vector<Entry> m_sharedEntries;
+    QaSettings m_settings;
+    std::vector<Triage> m_triage;       // per report
+    std::vector<GroupTriage> m_decided; // per report
+    struct TriageEdit {
+        std::string path, changed; // what the fields were filled from
+        Triage fields;
+        std::vector<std::string> files; // attached, looked at once a second
+        double filesRead = -1.0;
+    } m_edit;
+    struct Issue {
+        bool open = false;
+        Entry entry;
+        std::string title, body, error;
+        std::future<std::pair<bool, std::string>> made; // by gh: worked, and the address or what it said
+    } m_issue;
     std::vector<CrashGroup> m_same; // per report (Reports.h crashGroups)
     std::unordered_map<std::string, size_t> m_byPath; // index in m_reports
     Loader m_loader;
@@ -123,6 +185,7 @@ private:
     std::string m_selectName;
 
     bool m_showBug = true, m_showCrash = true, m_showReplay = true;
+    bool m_showDone = true;     // reports that are fixed or closed
     bool m_groupCrashes = true; // a crash that came several times is one row, its newest report
     char m_search[128] = {};
     char m_logFilter[128] = {};
@@ -135,15 +198,40 @@ private:
     bool m_testsPage = false;                        // the detail panel shows the picked test, else the picked report
     bool m_reportsVisible = true, m_testsVisible = false;
     bool m_selectTests = false;                      // bring the Tests panel forward next frame
-    std::vector<std::string> m_scenarios;            // full paths
-    std::map<std::string, ScenarioResult> m_results; // by path
-    std::map<std::string, std::string> m_scenarioRuns; // name of the run (startRun) → scenario path
-    std::string m_mpRun;                             // the same for mp_test, "" when it isn't running
-    unsigned m_runs = 0;                             // started so far
-    MpTestResult m_mp;
-    int m_mpClients = 3, m_mpTicks = 900;
-    std::string m_testSelected; // scenario path, "mp_test", or ""
-    mkkit::Jobs m_jobs;
+    std::vector<TestItem> m_items;                   // the scenarios and their variants
+    std::string m_itemsKey;                          // files and times m_items was read from
+    std::map<std::string, TestResult> m_results;     // by id
+    std::vector<std::string> m_others;               // ids of m_results that aren't scenarios: random input, mp_test
+    std::string m_testSelected;                      // an id, or ""
+    std::string m_testFilter;                        // "", "suite <name>" or "tag <name>"
+    char m_testSearch[128] = {};
+    Runner m_runner;
+    std::vector<TestResult> m_finished; // of the runs since the runner was last idle: kept together when it is again
+    std::vector<std::string> m_updating; // scenarios whose checks are being rewritten: that says nothing about the build
+    int m_jobs = 0, m_retries = 0, m_repeat = 1, m_soakMinutes = 0;
+    int m_randomRuns = 10, m_randomPlayers = 1, m_randomTicks = 1800, m_randomSeed = 1;
+    std::string m_randomScene;
+    std::string m_mpClients = "3", m_mpLag = "0", m_mpJitter = "0", m_mpLoss = "0";
+    int m_mpTicks = 900;
+    struct ScenarioEdit {
+        std::string file, text; // as it is on disk
+        std::vector<std::string> undo, redo;
+        ScenarioCheck added;    // the row for a new check
+    } m_scenario;
+    struct Fields {
+        std::string key; // game, seed, scene and tick they are of
+        std::vector<std::pair<std::string, std::string>> list;
+        std::string build; // the game's "version ..., commit ..." line
+        std::string error;
+    } m_fields;
+    std::future<Fields> m_fieldsRead;
+    std::string m_fieldsAsked;
+    char m_fieldSearch[128] = {};
+    std::vector<BuildRecord> m_builds; // the results kept so far
+    std::map<std::string, TestChange> m_changes; // of the newest build of this system
+    std::vector<Checklist> m_checklists;
+    std::vector<CheckRecord> m_records; // of the shown checklist
+    std::string m_checklist, m_checkNote, m_checkNoteItem, m_newChecklist;
     struct BuildCheck {
         std::string project, changed;
     };
@@ -152,7 +240,7 @@ private:
     std::string m_changedSource; // a source file newer than the build, "" if none
 
     mkkit::Notices m_notices; // what just happened, bottom right (a failure stays until closed)
-    double m_busySince = -1.0; // when the runner's current batch began
+    double m_busySince = -1.0; // when the runs going on now began
     bool m_layoutDone = false, m_layoutReset = false, m_focusSearch = false;
     bool m_quit = false;
 };

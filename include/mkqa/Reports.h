@@ -6,6 +6,8 @@
 //   <game folder>/crash/<YYYY-MM-DD_HH-MM[-n]>.zip        info.txt, crash.txt, log.txt, crash.dmp, replay.rec
 //   <game folder>/replays/<YYYY-MM-DD_HH-MM[-n]>.rec      input recording "MKINPUT1"
 //   <game folder> = <user data folder>/<name line of mealkit.project>  (Windows %LOCALAPPDATA%)
+#include "mkqa/Symbols.h"
+
 #include <cstdint>
 #include <string>
 #include <utility>
@@ -46,7 +48,10 @@ struct Entry {
     std::string name;  // file name without extension ("2026-10-28_13-53-2")
     std::string stamp; // "2026-10-28 13:53" ("" if the name isn't a stamp)
     uint64_t bytes = 0;
+    std::string from;  // whose it is, in a shared folder ("dana@PC-7"); "" on this PC
 };
+std::string stampOf(const std::string& name); // "2026-10-28_13-53-2" → "2026-10-28 13:53", "" for other names
+void sortEntries(std::vector<Entry>& entries); // newest first
 // Every report and replay of the game folder, newest first (by name stamp, then -n)
 std::vector<Entry> listEntries(const std::string& gameFolder);
 // One file from anywhere (--file): a .rec is a replay, a .zip a crash report when it holds crash.txt, else a bug report
@@ -66,7 +71,10 @@ struct Report {
     uint64_t dumpBytes = 0;
     Recording recording;                  // replay.rec, or the .rec file itself
     std::string error;                    // why it couldn't be read (the rest stays empty)
-    std::string crashSite; // a crash's reason and place: "c0000005 at Game.exe+0x1a2b", "signal 6: Assertion failed: ...", "signal 11"
+    std::string crashReason; // "c0000005", "signal 11"
+    CrashStack stack;        // of crash.txt; its functions after resolveCrash
+    std::string stackProblem; // why there are no functions, "" when there are
+    std::string crashSite; // a crash's reason and place: "signal 11 at World::step (World.cpp:12)", "c0000005 at Game.exe+0x1a2b", "signal 6: Assertion failed: ..."
     std::string crashKey;  // equal for reports of the same crash; "" when the report doesn't say enough to compare it
 
     std::string value(const std::string& key) const; // info value, "" if absent
@@ -74,6 +82,10 @@ struct Report {
     std::string summaryText() const;
 };
 bool loadReport(const Entry& entry, Report& out);
+// Functions and lines for the call stack of a crash, and with them its place and key. Runs a program the first time a build is seen
+void resolveCrash(Report& report, const SymbolSource& symbols);
+// crash.dmp in a folder of its own with the program and its symbols beside it, where a debugger looks for them: the path to open
+bool dumpForDebugger(const Report& report, const SymbolSource& symbols, std::string& path, std::string& error);
 
 // The list for the folder's entries now: a report of old whose file didn't change (path and size) moves over, the others are still to load
 std::vector<Report> keepLoaded(const std::vector<Entry>& entries, std::vector<Report>&& old);
@@ -121,7 +133,5 @@ std::string editorExe(const std::string& engineDirectory);
 bool editorFile(const Report& report, std::string& path, std::string& error);
 // Command line that opens the report/replay in the editor (it plays to the report's tick and pauses)
 std::vector<std::string> editorReplayArgs(const std::string& editor, const Project& project, const std::string& file);
-
-bool removeEntry(const Entry& entry, std::string& error);
 
 } // namespace mkqa

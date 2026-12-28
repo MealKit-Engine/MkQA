@@ -47,7 +47,14 @@ ScenarioResult scenarioResult(const std::string& output, int exitCode, double se
 std::vector<std::string> scenarioArgs(const std::string& headless, const std::string& scenario, bool updateExpected);
 // A run that takes longer hangs and is ended (seconds). mp_test ends its own games first, so its limit is only for when that fails
 inline constexpr unsigned kScenarioTimeout = 600;
-unsigned mpTestTimeout(uint32_t clients, uint32_t ticks);
+// One mp_test: a host and clients, over a network with these faults (engine tools/mp_test.ps1 -Lag -Jitter -Loss)
+struct MpCase {
+    uint32_t clients = 3, ticks = 900;
+    uint32_t lag = 0, jitter = 0; // ms
+    double loss = 0.0;            // %
+};
+std::string mpCaseName(const MpCase& c); // "mp_test", "mp_test [clients 1, lag 80]": what differs from the default
+unsigned mpTestTimeout(const MpCase& c);
 std::string timeoutMessage(unsigned seconds); // the failure line of such a run
 
 // Scenario test from a report's recording: tests/<kind>_<name>.rec + tests/<kind>_<name>.scenario (inputs, ticks to the report's tick,
@@ -70,12 +77,13 @@ struct TestCase {
     std::string message; // why it failed
     std::string output;
     bool skipped = false; // not run
+    bool flaky = false;   // passed, but not at the first try
 };
 TestCase testCase(const std::string& scenario, const ScenarioResult& result); // scenario: its path
 TestCase testCase(const MpTestResult& result);
 std::string junitXml(const std::string& suite, const std::vector<TestCase>& cases);
 MpTestResult parseMpTestOutput(const std::string& output, int exitCode);
 MpTestResult mpTestResult(const std::string& output, int exitCode, double seconds, unsigned timedOut); // like scenarioResult
-std::vector<std::string> mpTestArgs(const Project& project, uint32_t clients, uint32_t ticks);
+std::vector<std::string> mpTestArgs(const Project& project, const MpCase& c);
 
 } // namespace mkqa

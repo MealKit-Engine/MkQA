@@ -33,6 +33,12 @@ std::string projectName(const Project& project) { return project.name.empty() ? 
 
 std::string releaseBin(const Project& project, const std::string& file) { return builtFile(buildRoot(project), "Release", "bin/" + file); }
 
+std::string lossText(double percent) {
+    char s[32];
+    std::snprintf(s, sizeof(s), "%g", percent);
+    return s;
+}
+
 bool startsWith(const std::string& s, const char* prefix) { return s.rfind(prefix, 0) == 0; }
 
 } // namespace
@@ -51,7 +57,7 @@ std::string buildRoot(const Project& project) {
     const fs::path samples = dir.parent_path();
     const fs::path engine = samples.parent_path();
     if (samples.filename() == "samples" && mkcontract::pathExists(mkcontract::utf8Of(engine / "build.bat")) &&
-        mkcontract::pathExists(mkcontract::utf8Of(engine / "engine" / "src" / "mealkit")))
+        (mkcontract::pathExists(mkcontract::utf8Of(engine / "engine" / "core")) || mkcontract::pathExists(mkcontract::utf8Of(engine / "engine" / "src" / "mealkit")))) // the layout of 0.9 and before
         return mkcontract::utf8Of(engine);
     return project.directory;
 }
@@ -150,9 +156,22 @@ std::vector<std::string> scenarioArgs(const std::string& headless, const std::st
     return args;
 }
 
-unsigned mpTestTimeout(uint32_t clients, uint32_t ticks) {
-    // tools/mp_test.ps1 waits for each game in turn, ticks / 30 + 30 seconds at most
-    return (clients + 1) * (ticks / 30 + 30) + 120;
+std::string mpCaseName(const MpCase& c) {
+    const MpCase usual;
+    std::string what;
+    const auto add = [&](const char* name, const std::string& value) { what += (what.empty() ? "" : ", ") + std::string(name) + " " + value; };
+    if (c.clients != usual.clients) add("clients", std::to_string(c.clients));
+    if (c.ticks != usual.ticks) add("ticks", std::to_string(c.ticks));
+    if (c.lag) add("lag", std::to_string(c.lag));
+    if (c.jitter) add("jitter", std::to_string(c.jitter));
+    if (c.loss > 0.0) add("loss", lossText(c.loss));
+    return what.empty() ? "mp_test" : "mp_test [" + what + "]";
+}
+
+unsigned mpTestTimeout(const MpCase& c) {
+    // tools/mp_test.ps1 waits for each game in turn, ticks / 30 + 30 seconds at most, longer over a slow network
+    const double each = (c.ticks / 30.0 + 30.0) * (1.0 + (c.lag + c.jitter) / 100.0);
+    return static_cast<unsigned>((c.clients + 1) * each) + 120;
 }
 
 std::string timeoutMessage(unsigned seconds) { return "no end after " + std::to_string(seconds) + " s: stopped"; }
@@ -272,6 +291,10 @@ std::string junitXml(const std::string& suite, const std::vector<TestCase>& case
                       "\" failures=\"" + std::to_string(failed) + (skipped ? "\" skipped=\"" + std::to_string(skipped) : std::string()) + "\" time=\"" + secondsText(seconds) + "\">\n";
     for (const TestCase& c : cases) {
         out += "    <testcase classname=\"" + xml(suite) + "\" name=\"" + xml(c.name) + "\" time=\"" + secondsText(c.seconds) + "\"";
+        if (c.passed && c.flaky) { // the element Maven's reports use for it, which Jenkins and others read
+            out += ">\n      <flakyFailure message=\"" + xml(c.message.substr(0, c.message.find('\n'))) + "\">" + xml(c.message) + "</flakyFailure>\n    </testcase>\n";
+            continue;
+        }
         if (c.passed || c.skipped) {
             out += c.passed ? "/>\n" : "><skipped/></testcase>\n";
             continue;
@@ -283,7 +306,7 @@ std::string junitXml(const std::string& suite, const std::vector<TestCase>& case
     return out + "  </testsuite>\n</testsuites>\n";
 }
 
-std::vector<std::string> mpTestArgs(const Project& project, uint32_t clients, uint32_t ticks) {
+std::vector<std::string> mpTestArgs(const Project& project, const MpCase& c) {
     // A reference sample has no engine line (its engine is the build root)
     std::string script = mkcontract::utf8Of(mkcontract::pathOf(project.engine) / "tools" / "mp_test.ps1");
     if (!mkcontract::pathExists(script)) script = mkcontract::utf8Of(mkcontract::pathOf(buildRoot(project)) / "tools" / "mp_test.ps1");
@@ -293,8 +316,11 @@ std::vector<std::string> mpTestArgs(const Project& project, uint32_t clients, ui
     std::vector<std::string> args = {"pwsh", "-NoProfile", "-File", script};
 #endif
     for (const std::string& a : {std::string("-Exe"), gameExe(project), std::string("-Headless"), std::string("-Clients"),
-                                 std::to_string(clients), std::string("-Ticks"), std::to_string(ticks)})
+                                 std::to_string(c.clients), std::string("-Ticks"), std::to_string(c.ticks)})
         args.push_back(a);
+    if (c.lag) args.push_back("-Lag"), args.push_back(std::to_string(c.lag));
+    if (c.jitter) args.push_back("-Jitter"), args.push_back(std::to_string(c.jitter));
+    if (c.loss > 0.0) args.push_back("-Loss"), args.push_back(lossText(c.loss));
     return args;
 }
 

@@ -1,0 +1,942 @@
+#include "App.h"
+#include "AppParts.h"
+
+#include <mkkit/Controls.h>
+#include <mkkit/Jobs.h>
+#include <mkkit/List.h>
+#include <mkkit/Status.h>
+#include <mkkit/Style.h>
+
+#include <mkcontract/Text.h>
+
+#include <SDL3/SDL.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <system_error>
+#include <utility>
+
+// The tests: the list and how to run them, the picked one with its checks, the checklists, and the results of the builds so far
+namespace mkqa::tool {
+namespace {
+
+constexpr double kBuildCheckSeconds = 5.0;
+
+const char* stateLabel(TestState state) {
+    switch (state) {
+    case TestState::NotRun: return tr("not run");
+    case TestState::Running: return tr("running");
+    case TestState::Passed: return tr("passed");
+    case TestState::Flaky: return tr("flaky");
+    case TestState::Failed: return tr("failed");
+    }
+    return "?";
+}
+
+ImVec4 stateColor(TestState state) {
+    switch (state) {
+    case TestState::Passed: return mkkit::good();
+    case TestState::Failed: return mkkit::danger();
+    case TestState::Flaky:
+    case TestState::Running: return mkkit::warning();
+    case TestState::NotRun: break;
+    }
+    return ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled);
+}
+
+const char* changeLabel(TestChange::Kind kind) {
+    switch (kind) {
+    case TestChange::Kind::Broke: return tr("broke");
+    case TestChange::Kind::Fixed: return tr("fixed");
+    case TestChange::Kind::StillFailing: return tr("still failing");
+    case TestChange::Kind::Flaky: return tr("flaky");
+    case TestChange::Kind::New: return tr("new");
+    case TestChange::Kind::Same: return tr("slower");
+    }
+    return "?";
+}
+
+std::string joined(const std::vector<std::string>& words) {
+    std::string out;
+    for (const std::string& w : words) out += (out.empty() ? "" : " ") + w;
+    return out;
+}
+
+// A row of squares, one per build, the newest on the right. The sign says the same as the color
+void historyStrip(const std::vector<const BuildRecord*>& builds, const std::string& id) {
+    const float size = std::floor(ImGui::GetFontSize() * 1.1f), gap = 2.0f * form::dpi();
+    const float width = ImGui::GetContentRegionAvail().x;
+    const size_t fit = std::max<size_t>(1, static_cast<size_t>(std::max(0.0f, width) / (size + gap)));
+    ImGui::PushID(id.c_str());
+    for (size_t i = builds.size() > fit ? builds.size() - fit : 0; i < builds.size(); ++i) {
+        const TestRecord* t = builds[i]->find(id);
+        const ImVec2 at = ImGui::GetCursorScreenPos();
+        ImGui::Dummy(ImVec2(size, size));
+        ImDrawList& draw = *ImGui::GetWindowDrawList();
+        const ImVec2 end(at.x + size, at.y + size);
+        if (!t) draw.AddRect(at, end, ImGui::GetColorU32(ImGuiCol_Border), 3.0f * form::dpi());
+        else {
+            draw.AddRectFilled(at, end, ImGui::GetColorU32(stateColor(t->state)), 3.0f * form::dpi());
+            const char* sign = t->state == TestState::Failed ? "x" : t->state == TestState::Flaky ? "~" : "";
+            const ImVec2 text = ImGui::CalcTextSize(sign);
+            draw.AddText(ImVec2(at.x + (size - text.x) * 0.5f, at.y + (size - text.y) * 0.5f), IM_COL32(0, 0, 0, 255), sign);
+        }
+        if (ImGui::IsItemHovered()) {
+            std::string about = builds[i]->label() + "\n" + (t ? std::string(stateLabel(t->state)) + trf(", %.1f s", t->seconds) : std::string(tr("not run")));
+            if (t && t->runs > 1) about += "\n" + trf("%u of %u runs failed", t->failedRuns, t->runs);
+            if (t && !t->message.empty()) about += "\n" + t->message;
+            ImGui::SetTooltip("%s", about.c_str());
+        }
+        if (i + 1 < builds.size()) ImGui::SameLine(0.0f, gap);
+    }
+    ImGui::PopID();
+}
+
+std::vector<uint32_t> wholeNumbers(const std::string& text) {
+    std::vector<uint32_t> out;
+    for (const double v : numberList(text)) out.push_back(static_cast<uint32_t>(std::max(0.0, v)));
+    return out;
+}
+
+} // namespace
+
+const TestItem* App::selectedTest() const {
+    const auto it = std::find_if(m_items.begin(), m_items.end(), [this](const TestItem& i) { return i.id == m_testSelected; });
+    return it == m_items.end() ? nullptr : &*it;
+}
+
+std::vector<TestItem> App::shownTests() const {
+    std::vector<std::string> tags;
+    if (m_testFilter.rfind("tag ", 0) == 0) tags = {m_testFilter.substr(4)};
+    for (const QaSettings::Suite& s : m_settings.suites)
+        if (m_testFilter == "suite " + s.name) tags = s.tags;
+    std::vector<TestItem> out;
+    for (const TestItem& i : m_items)
+        if (tagsMatch(i.tags, tags) && contains(i.id + " " + joined(i.tags), m_testSearch)) out.push_back(i);
+    return out;
+}
+
+void App::refreshTests() {
+    if (!m_project.valid) {
+        m_items.clear();
+        m_checklists.clear();
+        return;
+    }
+    const std::vector<std::string> files = listScenarios(m_project);
+    std::string key;
+    for (const std::string& f : files) {
+        std::error_code ec;
+        key += f + "|" + std::to_string(static_cast<long long>(std::filesystem::last_write_time(mkcontract::pathOf(f), ec).time_since_epoch().count())) + "\n"; // 128 bits on macOS
+    }
+    m_checklists = readChecklists(m_project);
+    if (key == m_itemsKey) return;
+    m_itemsKey = key;
+    m_items = testItems(files);
+    m_settings = readQaSettings(m_project); // the suites
+}
+
+void App::refreshHistory() {
+    m_builds = m_project.valid ? readResults(resultsFolder(m_project, m_settings)) : std::vector<BuildRecord>();
+    m_changes.clear();
+    // Of the builds of this PC's kind: the one tested last here
+    if (m_builds.empty()) return;
+    size_t newest = m_builds.size() - 1;
+    const std::string exe = headlessExe(m_project), id = exe.empty() ? std::string() : buildOf({}, exe).id;
+    for (size_t i = 0; i < m_builds.size(); ++i)
+        if (!id.empty() && m_builds[i].id == id) newest = i;
+    for (TestChange& c : compareBuilds(m_builds, newest)) m_changes[c.id] = std::move(c);
+}
+
+bool App::needBuild(const std::string& exe) {
+    if (!exe.empty()) return false;
+    setStatus(trf("Build the game first (build.bat in %s): no executables in build\\<os>\\Release\\bin", buildRoot(m_project).c_str()), true);
+    return true;
+}
+
+void App::startTasks(std::vector<RunTask> tasks) {
+    std::erase_if(tasks, [this](const RunTask& t) { // runs already
+        const auto it = m_results.find(t.id);
+        return it != m_results.end() && it->second.state == TestState::Running;
+    });
+    m_runner.add(std::move(tasks), static_cast<unsigned>(std::max(0, m_jobs)));
+    pollRuns();
+}
+
+void App::run(const std::vector<TestItem>& items) {
+    const std::string headless = headlessExe(m_project);
+    if (needBuild(headless)) return;
+    const RunSettings settings{static_cast<unsigned>(m_retries), static_cast<unsigned>(std::max(1, m_repeat)), m_soakMinutes * 60.0, 0};
+    std::vector<RunTask> tasks;
+    for (const TestItem& item : items) {
+        std::string error;
+        RunTask task;
+        if (scenarioTask(m_project, headless, item, settings, task, error)) {
+            tasks.push_back(std::move(task));
+            continue;
+        }
+        TestResult& r = m_results[item.id];
+        r = {};
+        r.id = item.id, r.file = item.file, r.state = TestState::Failed, r.failures = {error};
+    }
+    startTasks(std::move(tasks));
+}
+
+void App::runSelected() {
+    if (const TestItem* item = selectedTest()) run({*item});
+}
+
+void App::updateExpected(const std::string& file) {
+    const std::string headless = headlessExe(m_project);
+    if (needBuild(headless)) return;
+    RunTask t;
+    t.id = baseName(file), t.file = file; // the scenario itself, also when only its variants are in the list
+    if (const TestItem* item = selectedTest(); item && item->file == file) t.id = item->id;
+    t.args = scenarioArgs(headless, file, true);
+    m_updating.push_back(t.id);
+    startTasks({std::move(t)});
+}
+
+void App::runRandom() {
+    const std::string headless = headlessExe(m_project);
+    if (needBuild(headless)) return;
+    std::vector<RunTask> tasks;
+    for (int i = 0; i < m_randomRuns; ++i) {
+        const RandomInput input{static_cast<uint64_t>(m_randomSeed + i), static_cast<uint32_t>(m_randomPlayers), static_cast<uint32_t>(m_randomTicks), m_randomScene};
+        std::string error;
+        RunTask task;
+        if (!randomTask(m_project, headless, input, {}, task, error)) {
+            setStatus(trf("Cannot make random input: %s", error.c_str()), true);
+            break;
+        }
+        tasks.push_back(std::move(task));
+    }
+    m_randomSeed += m_randomRuns; // the next ones are new
+    startTasks(std::move(tasks));
+}
+
+void App::runMpTest() {
+    if (needBuild(gameExe(m_project))) return;
+    std::vector<RunTask> tasks;
+    const RunSettings settings{static_cast<unsigned>(m_retries), static_cast<unsigned>(std::max(1, m_repeat)), m_soakMinutes * 60.0, 0};
+    for (const MpCase& c : mpMatrix(static_cast<uint32_t>(m_mpTicks), wholeNumbers(m_mpClients), wholeNumbers(m_mpLag), wholeNumbers(m_mpJitter), numberList(m_mpLoss)))
+        tasks.push_back(mpTask(m_project, c, settings));
+    if (!tasks.empty()) m_testSelected = tasks[0].id;
+    startTasks(std::move(tasks));
+}
+
+void App::stopRuns() { m_runner.stop(); }
+
+void App::pollRuns() {
+    for (TestResult& r : m_runner.take()) {
+        const std::string id = r.id;
+        const auto updating = std::find(m_updating.begin(), m_updating.end(), id);
+        const bool ended = r.state != TestState::Running;
+        if (r.ended() && updating == m_updating.end()) m_finished.push_back(r);
+        if (ended && updating != m_updating.end()) m_updating.erase(updating);
+        if (std::none_of(m_items.begin(), m_items.end(), [&](const TestItem& i) { return i.id == id; }) && std::find(m_others.begin(), m_others.end(), id) == m_others.end())
+            m_others.push_back(id);
+        m_results[id] = std::move(r);
+    }
+    // One that is in the list by now (a report that was just saved as a scenario)
+    std::erase_if(m_others, [this](const std::string& id) { return std::any_of(m_items.begin(), m_items.end(), [&](const TestItem& i) { return i.id == id; }); });
+    if (m_finished.empty() || m_runner.left() > 0) return;
+    const std::vector<TestResult> finished = std::exchange(m_finished, {});
+    std::string build, error;
+    for (const TestResult& r : finished)
+        if (build.empty()) build = r.build;
+    if (!m_remember || !m_project.valid) return; // a --frames run keeps nothing
+    if (build.empty()) build = askBuild(headlessExe(m_project)); // only mp_test ran: its games write to files
+    if (!keepResults(resultsFolder(m_project, m_settings), buildOf(build, headlessExe(m_project)), finished, m_settings.results.empty() ? kKeptBuilds : 0, error))
+        setStatus(trf("Cannot keep the results: %s", error.c_str()), true);
+    refreshHistory();
+}
+
+void App::checkBuild(double dt) {
+    m_sinceBuildCheck += dt;
+    if (m_buildCheck.valid()) {
+        if (m_remember && m_buildCheck.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+        BuildCheck done = m_buildCheck.get();
+        if (done.project == m_project.directory) m_changedSource = std::move(done.changed);
+    }
+    if (!m_testsVisible || !m_project.valid || m_sinceBuildCheck < kBuildCheckSeconds) return;
+    m_sinceBuildCheck = 0.0;
+    m_buildCheck = std::async(std::launch::async, [project = m_project] {
+        const std::string exe = headlessExe(project);
+        return BuildCheck{project.directory, exe.empty() ? std::string() : newerSource(project, exe)};
+    });
+}
+
+bool App::hasResults() const {
+    return m_runner.left() == 0 && std::any_of(m_results.begin(), m_results.end(), [](const auto& r) { return r.second.ended(); });
+}
+
+void App::exportResults() {
+    static const SDL_DialogFileFilter filters[] = {{"JUnit XML", "xml"}};
+    const std::string name = mkcontract::joinPath(m_project.directory, "test-results.xml");
+    SDL_ShowSaveFileDialog(
+        [](void* user, const char* const* list, int) {
+            App* app = static_cast<App*>(user);
+            std::lock_guard<std::mutex> lock(app->m_dialogMutex);
+            if (list && list[0]) app->m_exportPath = list[0];
+        },
+        this, window, filters, 1, name.c_str());
+}
+
+void App::exportHistory() {
+    static const SDL_DialogFileFilter filters[] = {{"HTML", "html"}};
+    const std::string name = mkcontract::joinPath(m_project.directory, "test-history.html");
+    SDL_ShowSaveFileDialog(
+        [](void* user, const char* const* list, int) {
+            App* app = static_cast<App*>(user);
+            std::lock_guard<std::mutex> lock(app->m_dialogMutex);
+            if (list && list[0]) app->m_historyPath = list[0];
+        },
+        this, window, filters, 1, name.c_str());
+}
+
+void App::writeResults(std::string path) {
+    if (!mkcontract::pathOf(path).has_extension()) path += ".xml";
+    std::vector<TestCase> cases;
+    const auto add = [&](const std::string& id) {
+        const auto it = m_results.find(id);
+        TestResult none;
+        none.id = id;
+        cases.push_back(testCase(it == m_results.end() ? none : it->second)); // one that didn't run is in the file as skipped
+    };
+    for (const TestItem& i : m_items) add(i.id);
+    for (const std::string& id : m_others) add(id);
+    if (mkcontract::writeFile(path, junitXml(m_project.name.empty() ? "MealKitGame" : m_project.name, cases))) setStatus(trf("Saved the results to %s", path.c_str()), false);
+    else setStatus(trf("Cannot write %s", path.c_str()), true);
+}
+
+void App::writeHistory(std::string path) {
+    if (!mkcontract::pathOf(path).has_extension()) path += ".html";
+    if (mkcontract::writeFile(path, htmlReport(m_project.name.empty() ? "MealKitGame" : m_project.name, m_builds))) {
+        setStatus(trf("Saved the results to %s", path.c_str()), false);
+        SDL_OpenURL(("file:///" + path).c_str());
+    } else setStatus(trf("Cannot write %s", path.c_str()), true);
+}
+
+void App::saveAsScenario(const Report& report) {
+    if (needBuild(headlessExe(m_project))) return;
+    std::string path, error;
+    if (!writeScenarioFromReport(report, m_project, path, error)) {
+        setStatus(trf("Cannot save the scenario: %s", error.c_str()), true);
+        return;
+    }
+    refreshTests();
+    m_testSelected = baseName(path);
+    updateExpected(path); // writes the checks
+    m_selectTests = true;
+    setStatus(trf("Saved tests/%s.scenario. Keep the checks that show the bug.", baseName(path).c_str()), false);
+}
+
+void App::drawTestsPanel() {
+    m_testsVisible = false;
+    bool* open = m_shell.dock.panel("Tests");
+    if (!open) return;
+    const bool visible = ImGui::Begin(panelTitle(kIconBeaker, "Tests").c_str(), open);
+    m_testsVisible = visible;
+    if (visible) {
+        if (!m_reportsVisible || ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) m_testsPage = true;
+        drawTests();
+    }
+    ImGui::End();
+}
+
+void App::drawRunSettings() {
+    if (iconButton(kIconSettings, tr("Run Settings"), tr("How many tests run at once, and how often"))) ImGui::OpenPopup("##runsettings");
+    if (!ImGui::BeginPopup("##runsettings")) return;
+    ImGui::Dummy(ImVec2(360.0f * form::dpi(), 0.0f));
+    form::label(tr("At once"), tr("Tests that run at the same time. 0: by the number of processor cores"));
+    if (ImGui::InputInt("##jobs", &m_jobs)) m_jobs = std::clamp(m_jobs, 0, 64);
+    form::label(tr("Retry"), tr("How often a failed test runs again. One that passes then is marked flaky"));
+    if (ImGui::InputInt("##retry", &m_retries)) m_retries = std::clamp(m_retries, 0, 20);
+    form::label(tr("Repeat"), tr("Runs every test this often and fails when one run fails, or when two runs don't come out the same"));
+    if (ImGui::InputInt("##repeat", &m_repeat)) m_repeat = std::clamp(m_repeat, 1, 100000);
+    form::label(tr("Soak (min)"), tr("Runs every test again and again for this many minutes"));
+    if (ImGui::InputInt("##soak", &m_soakMinutes)) m_soakMinutes = std::clamp(m_soakMinutes, 0, 24 * 60);
+    ImGui::EndPopup();
+}
+
+void App::drawTests() {
+    const std::vector<TestItem> shown = shownTests();
+    ImGui::BeginDisabled(shown.empty());
+    if (mkkit::actionButton(kIconPlay, tr("Run All"), {.primary = true, .iconFont = iconFont})) run(shown);
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::BeginDisabled(m_runner.left() == 0);
+    if (mkkit::actionButton(kIconStop, tr("Stop"), {.iconFont = iconFont})) stopRuns();
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", tr("Stops the running tests and cancels the waiting ones"));
+    ImGui::SameLine();
+    drawRunSettings();
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!hasResults());
+    if (iconButton(kIconSave, tr("Export Results..."), tr("Writes the results as a JUnit XML file, which CI services and test tools read"))) exportResults();
+    ImGui::EndDisabled();
+    unsigned passed = 0, failed = 0, flaky = 0;
+    for (const auto& [id, r] : m_results) passed += r.state == TestState::Passed, failed += r.state == TestState::Failed, flaky += r.state == TestState::Flaky;
+    ImGui::SameLine();
+    ImGui::AlignTextToFramePadding();
+    if (flaky) ImGui::TextDisabled("%s", trf("%u passed, %u flaky, %u failed", passed, flaky, failed).c_str());
+    else ImGui::TextDisabled("%s", trf("%u passed, %u failed", passed, failed).c_str());
+
+    if (!m_changedSource.empty()) {
+        const std::filesystem::path changed = mkcontract::pathOf(m_changedSource).lexically_relative(mkcontract::pathOf(m_project.directory));
+        const std::string file = changed.empty() || *changed.begin() == ".." ? m_changedSource : mkcontract::utf8Of(changed);
+        ImGui::PushStyleColor(ImGuiCol_Text, mkkit::warning());
+        ImGui::TextWrapped("%s", trf("The build is older than the code (%s changed): the tests run the old game. Build it again.", file.c_str()).c_str());
+        ImGui::PopStyleColor();
+    }
+
+    // Which ones: a suite of the project, a tag, a word
+    std::vector<std::string> tags;
+    for (const TestItem& i : m_items)
+        for (const std::string& t : i.tags)
+            if (std::find(tags.begin(), tags.end(), t) == tags.end()) tags.push_back(t);
+    if (!tags.empty() || !m_settings.suites.empty()) {
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 9.0f);
+        if (ImGui::BeginCombo("##which", m_testFilter.empty() ? tr("All tests") : m_testFilter.substr(m_testFilter.find(' ') + 1).c_str())) {
+            if (ImGui::Selectable(tr("All tests"), m_testFilter.empty())) m_testFilter.clear();
+            if (!m_settings.suites.empty()) ImGui::SeparatorText(tr("Suites"));
+            for (const QaSettings::Suite& s : m_settings.suites)
+                if (ImGui::Selectable((s.name + "##suite").c_str(), m_testFilter == "suite " + s.name)) m_testFilter = "suite " + s.name;
+            if (!tags.empty()) ImGui::SeparatorText(tr("Tags"));
+            for (const std::string& t : tags)
+                if (ImGui::Selectable((t + "##tag").c_str(), m_testFilter == "tag " + t)) m_testFilter = "tag " + t;
+            ImGui::EndCombo();
+        }
+        ImGui::SameLine();
+    }
+    mkkit::searchField("##testsearch", tr("Search name, tag"), m_testSearch, sizeof(m_testSearch), {.shown = static_cast<int>(shown.size()), .total = static_cast<int>(m_items.size())});
+
+    // The sections below keep their height: what is left is the list's
+    static float below = 0.0f;
+    const float height = std::max(ImGui::GetContentRegionAvail().y - below - ImGui::GetStyle().ItemSpacing.y, ImGui::GetFrameHeight() * 4.0f);
+    ImGui::BeginChild("##scenarios", ImVec2(0, height));
+    if (m_items.empty() && m_others.empty()) {
+        mkkit::emptyState(tr("No scenario tests in tests/. Save one from a report ([Save as Scenario]) or from editor play."));
+    } else if (shown.empty() && m_others.empty()) {
+        mkkit::noMatches();
+    }
+    const auto row = [&](const std::string& id, const std::string& about, const TestItem* item) {
+        const auto it = m_results.find(id);
+        const TestState state = it == m_results.end() ? TestState::NotRun : it->second.state;
+        std::string detail = about;
+        const auto add = [&](const std::string& s) { detail += (detail.empty() ? "" : ", ") + s; };
+        if (it != m_results.end() && it->second.runs > 1) add(trf("%u of %u runs failed", it->second.failedRuns, it->second.runs));
+        if (const auto change = m_changes.find(id); change != m_changes.end() && state != TestState::Running) {
+            const TestChange& c = change->second;
+            if (c.kind == TestChange::Kind::Broke && !c.since.empty()) add(trf("broke after %s", c.since.c_str()));
+            else if (c.kind == TestChange::Kind::StillFailing || c.kind == TestChange::Kind::Fixed || c.slower()) add(changeLabel(c.kind));
+        }
+        ImGui::PushID(id.c_str());
+        const mkkit::ListRowResult r = mkkit::listRow({.id = "test", .name = id, .detail = detail, .state = stateLabel(state), .stateColor = stateColor(state), .picture = {}, .selected = m_testSelected == id});
+        if (r.clicked) m_testSelected = id;
+        if (r.opened && item) run({*item});
+        if (ImGui::BeginPopupContextItem("##testmenu")) {
+            m_testSelected = id; // the commands act on the selected test
+            mkkit::Commands& c = m_shell.commands;
+            c.menuItem("Run", false, kIconPlay);
+            c.menuItem("Update Expected");
+            c.menuItem("Show File", false, kIconFolderOpen);
+            ImGui::EndPopup();
+        }
+        ImGui::PopID();
+    };
+    for (const TestItem& i : shown) row(i.id, joined(i.tags), &i);
+    for (const std::string& id : m_others) row(id, {}, nullptr);
+    ImGui::EndChild();
+
+    const float top = ImGui::GetCursorPosY();
+    drawRandom();
+    drawMpTest();
+    below = ImGui::GetCursorPosY() - top;
+}
+
+void App::drawRandom() {
+    if (!form::foldSection(tr("Random input"), trf("%d run(s), %d player(s)", m_randomRuns, m_randomPlayers).c_str())) return;
+    form::label(tr("Runs"), tr("Each with other input. It fails when the game crashes, hangs, or doesn't come out the same twice"));
+    if (ImGui::InputInt("##runs", &m_randomRuns)) m_randomRuns = std::clamp(m_randomRuns, 1, 1000);
+    form::label(tr("Players"));
+    if (ImGui::InputInt("##players", &m_randomPlayers)) m_randomPlayers = std::clamp(m_randomPlayers, 1, 8);
+    form::label(tr("Ticks"));
+    if (ImGui::InputInt("##ticks", &m_randomTicks, 300)) m_randomTicks = std::clamp(m_randomTicks, 30, 1000000);
+    form::label(tr("Seed"), tr("Of the first run. The same seed gives the same input again"));
+    if (ImGui::InputInt("##seed", &m_randomSeed)) m_randomSeed = std::max(m_randomSeed, 0);
+    form::label(tr("Scene"));
+    inputText("##scene", m_randomScene, tr("the project's first scene"));
+    if (mkkit::actionButton(kIconPlay, tr("Run with Random Input"), {.iconFont = iconFont})) runRandom();
+}
+
+void App::drawMpTest() {
+    const std::vector<MpCase> cases = mpMatrix(static_cast<uint32_t>(m_mpTicks), wholeNumbers(m_mpClients), wholeNumbers(m_mpLag), wholeNumbers(m_mpJitter), numberList(m_mpLoss));
+    if (!form::foldSection(tr("Multiplayer test (mp_test)"), cases.size() == 1 ? cases[0].clients == 3 ? tr("3 clients") : mpCaseName(cases[0]).c_str() : trf("%u combinations", static_cast<unsigned>(cases.size())).c_str())) return;
+    const char* several = tr("Several numbers with commas: every combination runs");
+    form::label(tr("clients"), several);
+    inputText("##clients", m_mpClients, "1, 3");
+    form::label(tr("Lag (ms)"), several);
+    inputText("##lag", m_mpLag, "0, 80");
+    form::label(tr("Jitter (ms)"), several);
+    inputText("##jitter", m_mpJitter, "0, 20");
+    form::label(tr("Loss (%)"), several);
+    inputText("##loss", m_mpLoss, "0, 2");
+    form::label(tr("Ticks"));
+    if (ImGui::InputInt("##mpticks", &m_mpTicks, 300)) m_mpTicks = std::clamp(m_mpTicks, 60, 100000);
+    if (mkkit::actionButton(kIconPlay, tr("Run mp_test"), {.iconFont = iconFont})) runMpTest();
+    ImGui::SetItemTooltip("%s", tr("Host + clients with bot input on this PC, headless: passes when every peer has the same state hash"));
+    if (cases.size() > 1) {
+        ImGui::SameLine();
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextDisabled("%s", trf("%u combinations", static_cast<unsigned>(cases.size())).c_str());
+    }
+}
+
+void App::editScenario(const std::function<void(ScenarioDoc&)>& edit) {
+    ScenarioDoc doc = ScenarioDoc::parse(m_scenario.text);
+    edit(doc);
+    const std::string text = doc.text();
+    if (text == m_scenario.text) return;
+    if (!mkcontract::writeFile(m_scenario.file, text)) {
+        setStatus(trf("Cannot write %s", m_scenario.file.c_str()), true);
+        return;
+    }
+    m_scenario.undo.push_back(std::exchange(m_scenario.text, text));
+    m_scenario.redo.clear();
+    refreshTests();
+}
+
+void App::stepScenario(bool back) {
+    std::vector<std::string>& from = back ? m_scenario.undo : m_scenario.redo;
+    if (from.empty() || !mkcontract::writeFile(m_scenario.file, from.back())) return;
+    (back ? m_scenario.redo : m_scenario.undo).push_back(std::exchange(m_scenario.text, from.back()));
+    from.pop_back();
+    refreshTests();
+}
+
+void App::readFields(uint32_t tick) {
+    if (isReady(m_fieldsRead)) m_fields = m_fieldsRead.get();
+    const std::string headless = headlessExe(m_project);
+    const ScenarioDoc doc = ScenarioDoc::parse(m_scenario.text);
+    const std::string key = headless + "|" + doc.value("seed") + "|" + doc.value("scene") + "|" + std::to_string(tick);
+    if (key == m_fields.key || key == m_fieldsAsked || m_fieldsRead.valid()) return;
+    if (headless.empty()) {
+        m_fields = {key, {}, {}, tr("the game isn't built")};
+        return;
+    }
+    m_fieldsAsked = key;
+    m_fieldsRead = std::async(std::launch::async, [key, args = fieldArgs(headless, doc, tick)] {
+        mkkit::RunOptions options;
+        options.stop = mkkit::StopMode::Kill;
+        options.timeoutSeconds = 60;
+        const mkkit::RunResult r = mkkit::runProgram(args, options);
+        Fields f{key, parseFields(r.output), {}, {}};
+        if (const size_t at = r.output.find("Build: version "); at != std::string::npos) f.build = r.output.substr(at + 7, r.output.find_first_of("\r\n", at) - at - 7);
+        if (f.list.empty()) f.error = r.output.substr(r.output.size() > 300 ? r.output.size() - 300 : 0);
+        return f;
+    });
+}
+
+void App::drawFieldPicker(ScenarioCheck& check, bool& changed) {
+    if (mkkit::iconButton("...", tr("Pick Field"), {.iconFont = iconFont, .detail = tr("The fields of the game's state, with their values at that tick")})) {
+        m_fieldSearch[0] = 0;
+        m_fieldsAsked.clear();
+        ImGui::OpenPopup("##fields");
+    }
+    ImGui::SetNextWindowSize(ImVec2(460.0f * form::dpi(), 420.0f * form::dpi()));
+    if (!ImGui::BeginPopup("##fields")) return;
+    const double at = std::strtod(check.when.c_str(), nullptr);
+    const uint32_t tick = static_cast<uint32_t>(std::max(0.0, check.when.ends_with('s') ? std::round(at * m_project.tickRate) : at));
+    const bool recorded = !ScenarioDoc::parse(m_scenario.text).value("inputs").empty();
+    readFields(recorded ? 1 : std::max(1u, tick)); // a recording's players aren't in this run: only the names are of use then
+    mkkit::searchField("##fieldsearch", tr("Search field"), m_fieldSearch, sizeof(m_fieldSearch), {.focus = ImGui::IsWindowAppearing()});
+    if (m_fieldsRead.valid()) mkkit::spinner();
+    else if (!m_fields.error.empty()) ImGui::TextWrapped("%s", trf("Cannot read the fields: %s", m_fields.error.c_str()).c_str());
+    else if (ImGui::BeginChild("##fieldlist")) {
+        for (const auto& [path, value] : m_fields.list) {
+            if (!contains(path, m_fieldSearch)) continue;
+            ImGui::PushID(path.c_str());
+            if (ImGui::Selectable(path.c_str())) {
+                check.path = path;
+                if (!recorded) check.value = value;
+                changed = true;
+                ImGui::CloseCurrentPopup();
+            }
+            if (!recorded) {
+                ImGui::SameLine(ImGui::GetContentRegionAvail().x * 0.62f);
+                ImGui::TextDisabled("%s", value.c_str());
+            }
+            ImGui::PopID();
+        }
+        ImGui::EndChild();
+    } else ImGui::EndChild();
+    ImGui::EndPopup();
+}
+
+void App::drawChecks(const TestItem& item) {
+    // The file is the state: what another program writes shows here too, and a change here is written when a field is left
+    if (std::string text; !ImGui::IsAnyItemActive() && mkcontract::readFile(item.file, text) && (m_scenario.file != item.file || m_scenario.text != text)) {
+        if (m_scenario.file != item.file) m_scenario = {};
+        m_scenario.file = item.file;
+        m_scenario.text = std::move(text);
+        m_scenario.undo.clear(), m_scenario.redo.clear();
+    }
+    if (m_scenario.file != item.file) return;
+    const ScenarioDoc doc = ScenarioDoc::parse(m_scenario.text);
+    ImGui::BeginChild("##checks");
+    ImGui::PushID(item.file.c_str());
+    for (const std::string& p : doc.problems()) ImGui::TextColored(mkkit::danger(), "%s", p.c_str());
+
+    // A field shows the file until it is typed in: the text of the one being typed in is kept apart
+    static std::string typing;
+    static ImGuiID typed = 0;
+    const auto field = [&](const char* id, const std::string& value, const char* hint) -> std::pair<bool, std::string> {
+        const ImGuiID here = ImGui::GetID(id);
+        std::string text = typed == here ? typing : value;
+        const TextEdit e = inputText(id, text, hint);
+        if (e.typing) typed = here, typing = text;
+        else if (typed == here) typed = 0;
+        return {e.changed && text != value, text};
+    };
+    const auto setting = [&](const char* name, const char* key, const char* about, const char* hint) {
+        form::label(name, about);
+        if (const auto [changed, text] = field((std::string("##") + key).c_str(), doc.value(key), hint); changed) editScenario([&](ScenarioDoc& d) { d.setValue(key, text); });
+    };
+    setting(tr("Scene"), "scene", nullptr, tr("the project's first scene"));
+    setting(tr("Seed"), "seed", nullptr, "1");
+    setting(tr("Recording"), "inputs", tr("An input recording beside the file. Without one the bot plays"), tr("none, the bot plays"));
+    setting(tr("Ticks"), "ticks", nullptr, tr("to the last check"));
+    form::label(tr("Tags"), tr("Words to pick tests by: here, in the suites of qa/settings.txt and with --tag"));
+    if (const auto [changed, text] = field("##tags", joined(doc.tags()), "smoke slow"); changed) editScenario([&](ScenarioDoc& d) { d.setTags(mkcontract::splitWords(text)); });
+    static constexpr const char* kVariants[][2] = {{"seed", "1 2 3"}, {"scene", "scenes/a.scene scenes/b.scene"}, {"ticks", "300 900"}, {"inputs", "a.rec b.rec"}};
+    for (const auto& [key, hint] : kVariants) {
+        std::string values;
+        for (const ScenarioDoc::Param& p : doc.params())
+            if (p.key == key) values = joined(p.values);
+        if (values.empty() && std::string(key) != "seed" && doc.params().empty()) continue; // the usual one stands for the others
+        form::label(trf("Variants: %s", key).c_str(), tr("Several values with spaces: the test runs once with each"));
+        if (const auto [changed, text] = field((std::string("##variants ") + key).c_str(), values, hint); changed) editScenario([&](ScenarioDoc& d) { d.setParam(key, mkcontract::splitWords(text)); });
+    }
+
+    form::section(tr("Checks"));
+    if (ImGui::BeginTable("##checktable", 5, ImGuiTableFlags_SizingStretchProp)) {
+        ImGui::TableSetupColumn(tr("Tick or time"), ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 5.0f);
+        ImGui::TableSetupColumn(tr("Field"), 0, 3.0f);
+        ImGui::TableSetupColumn("##op", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 3.5f);
+        ImGui::TableSetupColumn(tr("Value"), 0, 2.0f);
+        ImGui::TableSetupColumn("##delete", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFrameHeight());
+        ImGui::TableHeadersRow();
+        const auto row = [&](ScenarioCheck& c) {
+            bool changed = false;
+            const auto cell = [&](const char* id, std::string& value, const char* hint) {
+                ImGui::SetNextItemWidth(-FLT_MIN);
+                if (const auto [edited, text] = field(id, value, hint); edited) value = mkcontract::trim(text), changed = true;
+            };
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            cell("##when", c.when, "300, 2.5s");
+            ImGui::TableNextColumn();
+            ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - ImGui::GetFrameHeight() - ImGui::GetStyle().ItemInnerSpacing.x);
+            if (const auto [edited, text] = field("##path", c.path, "slots[0].falls"); edited) c.path = mkcontract::trim(text), changed = true;
+            ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
+            drawFieldPicker(c, changed);
+            ImGui::TableNextColumn();
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            if (ImGui::BeginCombo("##opcombo", c.op.c_str(), ImGuiComboFlags_NoArrowButton)) {
+                for (const char* op : kScenarioOps)
+                    if (ImGui::Selectable(op, c.op == op)) c.op = op, changed = true;
+                ImGui::EndCombo();
+            }
+            ImGui::TableNextColumn();
+            cell("##value", c.value, "0");
+            ImGui::TableNextColumn();
+            return changed;
+        };
+        for (const ScenarioDoc::Check& check : doc.checks()) {
+            ImGui::PushID(static_cast<int>(check.line));
+            ScenarioCheck c = check.check;
+            if (row(c)) {
+                if (const std::string problem = checkProblem(c); problem.empty()) editScenario([&](ScenarioDoc& d) { d.setCheck(check.line, c); });
+                else setStatus(trf("Not saved: %s", problem.c_str()), true);
+            }
+            if (mkkit::iconButton(kIconDelete, tr("Remove Check"), {.iconFont = iconFont})) editScenario([&](ScenarioDoc& d) { d.removeLine(check.line); });
+            ImGui::PopID();
+        }
+        // The row for a new one
+        ImGui::PushID("new");
+        row(m_scenario.added);
+        const std::string problem = checkProblem(m_scenario.added);
+        ImGui::BeginDisabled(!problem.empty());
+        if (mkkit::iconButton(kIconAdd, tr("Add Check"), {.iconFont = iconFont})) {
+            const ScenarioCheck added = m_scenario.added;
+            editScenario([&](ScenarioDoc& d) { d.addCheck(added); });
+            m_scenario.added.path.clear(), m_scenario.added.value.clear();
+        }
+        ImGui::EndDisabled();
+        ImGui::PopID();
+        ImGui::EndTable();
+    }
+    ImGui::PopID();
+    ImGui::EndChild();
+}
+
+void App::drawTestHistory(const std::string& id) {
+    std::vector<const BuildRecord*> builds;
+    for (const BuildRecord& b : m_builds)
+        if (b.find(id)) builds.push_back(&b);
+    if (builds.empty()) {
+        mkkit::emptyState(tr("No results yet. Every run is kept with the build it ran in."));
+        return;
+    }
+    historyStrip(builds, id);
+    ImGui::Spacing();
+    if (!ImGui::BeginTable("##results", 5, ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingFixedFit)) return;
+    for (const char* name : {tr("Build"), tr("Result"), tr("Time"), tr("Runs")}) ImGui::TableSetupColumn(name);
+    ImGui::TableSetupColumn(tr("Why"), ImGuiTableColumnFlags_WidthStretch);
+    ImGui::TableHeadersRow();
+    for (size_t i = builds.size(); i-- > 0;) {
+        const TestRecord& t = *builds[i]->find(id);
+        ImGui::TableNextRow();
+        ImGui::TableNextColumn();
+        ImGui::TextUnformatted(builds[i]->label().c_str());
+        ImGui::SetItemTooltip("%s %s", builds[i]->system.c_str(), t.date.c_str());
+        ImGui::TableNextColumn();
+        ImGui::TextColored(stateColor(t.state), "%s", stateLabel(t.state));
+        ImGui::TableNextColumn();
+        ImGui::Text("%.1f s", t.seconds);
+        ImGui::TableNextColumn();
+        if (t.failedRuns) ImGui::TextUnformatted(trf("%u, %u failed", t.runs, t.failedRuns).c_str());
+        else ImGui::Text("%u", t.runs);
+        ImGui::TableNextColumn();
+        ImGui::TextWrapped("%s", t.message.c_str());
+    }
+    ImGui::EndTable();
+}
+
+void App::drawTestDetail() {
+    if (m_testSelected.empty()) {
+        mkkit::emptyState(tr("Pick a scenario. Double-click runs it."));
+        return;
+    }
+    const auto it = m_results.find(m_testSelected);
+    const TestResult r = it == m_results.end() ? TestResult{} : it->second;
+    const TestItem* selected = selectedTest();
+    ImGui::TextUnformatted(m_testSelected.c_str());
+    ImGui::SameLine();
+    ImGui::TextColored(stateColor(r.state), "%s", stateLabel(r.state));
+    if (r.ended() && r.checks > 0) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("%s", trf("%u check(s), %u failed", r.checks, r.failed).c_str());
+    }
+    if (r.runs > 1) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("%s", trf("%u of %u runs failed", r.failedRuns, r.runs).c_str());
+    }
+    const TestItem item = selected ? *selected : TestItem{};
+    if (selected) {
+        ImGui::BeginDisabled(r.state == TestState::Running);
+        if (mkkit::actionButton(kIconPlay, tr("Run"), {.iconFont = iconFont})) run({item});
+        ImGui::SameLine();
+        if (iconButton(kIconAccept, tr("Update Expected"), tr("Rewrites the == values in the file with the current results (when the rules changed on purpose)"))) updateExpected(item.file);
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        ImGui::BeginDisabled(m_scenario.undo.empty() || m_scenario.file != item.file);
+        if (iconButton(kIconUndo, tr("Undo Test Change"))) stepScenario(true);
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        ImGui::BeginDisabled(m_scenario.redo.empty() || m_scenario.file != item.file);
+        if (iconButton(kIconRedo, tr("Redo Test Change"))) stepScenario(false);
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+    }
+    if (!r.file.empty() || selected) {
+        const std::string file = selected ? item.file : r.file;
+        if (iconButton(kIconFolderOpen, tr("Show File"), tr("Opens the folder that holds the file"))) SDL_OpenURL(("file:///" + folderOf(file)).c_str());
+    }
+    ImGui::PushStyleColor(ImGuiCol_Text, r.state == TestState::Failed ? mkkit::danger() : mkkit::warning());
+    for (const std::string& line : r.failures) ImGui::TextWrapped("%s", line.c_str());
+    ImGui::PopStyleColor();
+    if (!ImGui::BeginTabBar("##testtabs")) return;
+    if (selected && ImGui::BeginTabItem(tr("Test"))) {
+        drawChecks(item);
+        ImGui::EndTabItem();
+    }
+    if (selected && ImGui::BeginTabItem(tr("File"))) {
+        std::string text;
+        mkcontract::readFile(item.file, text);
+        outputBox("##file", text);
+        ImGui::EndTabItem();
+    }
+    if (!r.output.empty() && ImGui::BeginTabItem(tr("Output"))) {
+        outputBox("##out", r.output);
+        ImGui::EndTabItem();
+    }
+    if (ImGui::BeginTabItem(tr("Builds"))) {
+        drawTestHistory(m_testSelected);
+        ImGui::EndTabItem();
+    }
+    ImGui::EndTabBar();
+}
+
+void App::drawChecklistsPanel() {
+    bool* open = m_shell.dock.panel("Checklists");
+    if (!open) return;
+    if (!ImGui::Begin(panelTitle(kIconChecklist, "Checklists").c_str(), open) || !m_project.valid) {
+        ImGui::End();
+        return;
+    }
+    const auto make = [this] {
+        if (mkkit::actionButton(kIconAdd, tr("New Checklist..."), {.iconFont = iconFont})) {
+            m_newChecklist = tr("Before a release");
+            ImGui::OpenPopup("##newchecklist");
+        }
+        if (!ImGui::BeginPopup("##newchecklist")) return;
+        ImGui::SetNextItemWidth(260.0f * form::dpi());
+        inputText("##name", m_newChecklist, tr("name"));
+        ImGui::SameLine();
+        ImGui::BeginDisabled(m_newChecklist.empty());
+        if (mkkit::actionButton(nullptr, tr("Add"), {.primary = true, .iconFont = iconFont})) {
+            std::string path, error;
+            if (writeNewChecklist(m_project, m_newChecklist, path, error)) {
+                m_checklist = path;
+                SDL_OpenURL(("file:///" + path).c_str());
+            } else setStatus(trf("Cannot make the checklist: %s", error.c_str()), true);
+            refreshTests();
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndDisabled();
+        ImGui::EndPopup();
+    };
+    if (m_checklists.empty()) {
+        mkkit::emptyState(tr("No checklists yet: what people check by hand, in qa/checklists/ of the project."), make);
+        ImGui::End();
+        return;
+    }
+    auto list = std::find_if(m_checklists.begin(), m_checklists.end(), [this](const Checklist& c) { return c.file == m_checklist; });
+    if (list == m_checklists.end()) list = m_checklists.begin(), m_checklist = list->file;
+    m_records = readCheckRecords(*list);
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14.0f);
+    if (ImGui::BeginCombo("##checklist", list->title.c_str())) {
+        for (const Checklist& c : m_checklists)
+            if (ImGui::Selectable((c.title + "##" + c.name).c_str(), c.file == list->file)) m_checklist = c.file;
+        ImGui::EndCombo();
+    }
+    ImGui::SameLine();
+    if (iconButton(kIconLaunch, tr("Edit Checklist"), tr("Opens the text file: \"## section\" and \"- item\" lines"))) SDL_OpenURL(("file:///" + list->file).c_str());
+    ImGui::SameLine();
+    make();
+
+    // The build the answers are for: the one that is built now
+    if (m_fields.build.empty() && !m_fieldsRead.valid()) readFields(1);
+    if (isReady(m_fieldsRead)) m_fields = m_fieldsRead.get();
+    const std::string build = m_fields.build.empty() ? std::string() : buildOf(m_fields.build, headlessExe(m_project)).label();
+    if (build.empty()) ImGui::TextDisabled("%s", m_fieldsRead.valid() ? tr("Asking the game for its version...") : tr("Build the game: an answer belongs to a build"));
+    else {
+        size_t done = 0;
+        for (const Checklist::Item& i : list->items) done += lastRecord(m_records, i.text, build) != nullptr;
+        ImGui::TextDisabled("%s", trf("Build %s: %u of %u checked", build.c_str(), static_cast<unsigned>(done), static_cast<unsigned>(list->items.size())).c_str());
+    }
+    ImGui::BeginChild("##items");
+    std::string section;
+    for (size_t i = 0; i < list->items.size(); ++i) {
+        const Checklist::Item& item = list->items[i];
+        if (item.section != section) form::section((section = item.section).c_str());
+        const CheckRecord* now = build.empty() ? nullptr : lastRecord(m_records, item.text, build);
+        const CheckRecord* before = now ? now : lastRecord(m_records, item.text, {});
+        ImGui::PushID(static_cast<int>(i));
+        ImGui::TextWrapped("%s", item.text.c_str());
+        const auto answer = [&](const char* result) {
+            std::string error;
+            if (!addCheckRecord(*list, {{}, build, userName(), result, item.text, m_checkNoteItem == item.text ? m_checkNote : std::string()}, error)) setStatus(trf("Cannot save: %s", error.c_str()), true);
+            m_checkNote.clear(), m_checkNoteItem.clear();
+        };
+        ImGui::BeginDisabled(build.empty());
+        bool pass = now && now->result == "pass", fail = now && now->result == "fail", skip = now && now->result == "skip";
+        if (form::chip(tr("Works"), &pass)) answer("pass");
+        ImGui::SameLine();
+        if (form::chip(tr("Broken"), &fail)) answer("fail");
+        ImGui::SameLine();
+        if (form::chip(tr("Skip"), &skip)) answer("skip");
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        std::string note = m_checkNoteItem == item.text ? m_checkNote : std::string();
+        const TextEdit typed = inputText("##note", note, tr("note, then press an answer"));
+        if (typed.typing) m_checkNote = note, m_checkNoteItem = item.text;
+        ImGui::EndDisabled();
+        if (before) {
+            const char* result = before->result == "pass" ? tr("Works") : before->result == "fail" ? tr("Broken") : tr("Skip");
+            std::string line = std::string(result) + ", " + before->who + ", " + before->date;
+            if (!now) line += ", " + trf("in %s", before->build.c_str());
+            if (!before->note.empty()) line += ": " + before->note;
+            ImGui::PushStyleColor(ImGuiCol_Text, now && before->result == "fail" ? mkkit::danger() : ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+            ImGui::TextWrapped("%s", line.c_str());
+            ImGui::PopStyleColor();
+        }
+        ImGui::Spacing();
+        ImGui::PopID();
+    }
+    ImGui::EndChild();
+    ImGui::End();
+}
+
+void App::drawHistoryPanel() {
+    bool* open = m_shell.dock.panel("Build History");
+    if (!open) return;
+    if (!ImGui::Begin(panelTitle(kIconHistory, "Build History").c_str(), open) || !m_project.valid) {
+        ImGui::End();
+        return;
+    }
+    if (m_builds.empty()) {
+        mkkit::emptyState(tr("No results yet. Every run is kept with the build it ran in."));
+        ImGui::End();
+        return;
+    }
+    if (mkkit::actionButton(kIconSave, tr("Export Build History..."), {.iconFont = iconFont, .tooltip = tr("One HTML page: what changed in the last build, and every test over the builds")})) exportHistory();
+    ImGui::BeginChild("##history");
+    std::vector<const TestChange*> changes;
+    for (const auto& [id, c] : m_changes)
+        if ((c.kind != TestChange::Kind::Same || c.slower()) && (c.kind != TestChange::Kind::New || m_builds.size() > 1)) changes.push_back(&c);
+    std::stable_sort(changes.begin(), changes.end(), [](const TestChange* a, const TestChange* b) { return a->kind < b->kind; });
+    form::section(tr("What changed in the last build"));
+    if (changes.empty()) ImGui::TextDisabled("%s", tr("Nothing since the build before"));
+    for (const TestChange* c : changes) {
+        const bool bad = c->kind == TestChange::Kind::Broke || c->kind == TestChange::Kind::StillFailing;
+        const std::string detail = bad && !c->since.empty() ? trf("last passed in %s", c->since.c_str()) : c->slower() ? trf("%.1f s, before %.1f s", c->seconds, c->before) : c->message;
+        ImGui::PushID(c->id.c_str());
+        if (mkkit::listRow({.id = "change", .name = c->id, .detail = detail, .state = changeLabel(c->kind),
+                            .stateColor = bad ? mkkit::danger() : c->kind == TestChange::Kind::Fixed ? mkkit::good() : mkkit::warning(), .picture = {},
+                            .selected = m_testsPage && m_testSelected == c->id, .tooltip = c->message.empty() ? nullptr : c->message.c_str()})) {
+            m_testSelected = c->id;
+            m_testsPage = true;
+        }
+        ImGui::PopID();
+    }
+    // Every test over the builds, a block per system
+    std::vector<std::string> systems;
+    for (const BuildRecord& b : m_builds)
+        if (std::find(systems.begin(), systems.end(), b.system) == systems.end()) systems.push_back(b.system);
+    for (const std::string& system : systems) {
+        std::vector<const BuildRecord*> builds;
+        std::vector<std::string> ids;
+        for (const BuildRecord& b : m_builds) {
+            if (b.system != system) continue;
+            builds.push_back(&b);
+            for (const TestRecord& t : b.tests)
+                if (std::find(ids.begin(), ids.end(), t.id) == ids.end()) ids.push_back(t.id);
+        }
+        std::sort(ids.begin(), ids.end());
+        form::section(system.empty() ? tr("All builds") : trf("All builds, %s", system.c_str()).c_str());
+        for (const std::string& id : ids) {
+            form::label(id.c_str(), nullptr, form::kWide);
+            ImGui::SetCursorPosY(ImGui::GetCursorPosY() + ImGui::GetStyle().FramePadding.y);
+            historyStrip(builds, id);
+        }
+    }
+    ImGui::EndChild();
+    ImGui::End();
+}
+
+} // namespace mkqa::tool

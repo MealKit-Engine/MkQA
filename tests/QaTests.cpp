@@ -3,7 +3,9 @@
 
 #include <mkkit/StringsTest.h>
 #include "mkqa/Reports.h"
+#include "mkqa/History.h"
 #include "mkqa/Tests.h"
+#include "mkqa/Triage.h"
 
 #include <mkcontract/Files.h>
 
@@ -15,6 +17,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -282,10 +285,24 @@ void testReports(const fs::path& root) {
         CHECK(kept[2].value("note") == "falls through the floor" && kept[3].hasDump && kept[4].entry.path == later[4].path);
     }
 
+    // Into the trash with what belongs to it
+#if defined(__linux__)
+    setenv("XDG_DATA_HOME", str(root / "data").c_str(), 1);
     std::string error;
-    CHECK(list.size() == 4 && removeEntry(list[2], error));
-    CHECK(listEntries(str(game)).size() == 3);
-    CHECK(list.size() == 4 && !removeEntry(list[2], error));
+    if (list.size() == 4) {
+        write(root / "clip.mp4", bytes("video"));
+        CHECK(attachFile(list[2], str(root / "clip.mp4"), error) && attachFile(list[2], str(root / "clip.mp4"), error));
+        CHECK(attachedFiles(list[2]).size() == 2 && !attachFile(list[2], str(root / "none.mp4"), error));
+        CHECK(changeTriage(list[2], "dana", [](Triage& t) { t.owner = "dana"; }, error));
+        CHECK(trashReport(list[2], error));
+        CHECK(listEntries(str(game)).size() == 3 && attachedFiles(list[2]).empty() && !readTriage(list[2]).touched());
+        const fs::path trash = root / "data" / "Trash";
+        std::string info;
+        CHECK(fs::exists(trash / "files" / "2026-10-28_13-53-2.zip") && fs::exists(trash / "files" / "2026-10-28_13-53-2.files" / "clip-2.mp4"));
+        CHECK(mkcontract::readFile(str(trash / "info" / "2026-10-28_13-53-2.zip.trashinfo"), info) && info.find("Path=" + list[2].path + "\n") != std::string::npos);
+        CHECK(!trashReport(list[2], error));
+    }
+#endif
 }
 
 // A minidump as MiniDumpWriteDump lays it out: an exception stream and two modules
@@ -366,6 +383,319 @@ void testCrashes(const fs::path& root) {
     CHECK(sameCrash(all, 0) == std::vector<size_t>({0, 1}) && sameCrash(all, 2).size() == 1);
 }
 
+// The call stack the engine writes since 0.9.66, and functions for it
+void testStacks(const fs::path& root) {
+    CHECK(plainFunction("mealkit::World::step(float, std::vector<int>&)") == "mealkit::World::step");
+    CHECK(plainFunction("mealkit::(anonymous namespace)::hit(int)") == "mealkit::(anonymous namespace)::hit");
+    CHECK(plainFunction("mealkit::`anonymous namespace'::hit") == "mealkit::(anonymous namespace)::hit");
+    CHECK(plainFunction("game::Pool<int (*)(char)>::add(int) [clone .cold]") == "game::Pool<int (*)(char)>::add");
+    CHECK(plainFunction("game::run()::{lambda(int)#1}::operator()(int) const") == "game::run::{lambda(int)#1}::operator()");
+    CHECK(plainFunction("game::Id::operator<(game::Id const&) const") == "game::Id::operator<");
+    CHECK(plainFunction("main") == "main");
+
+    const std::string crash = "signal = 11\naddress = (nil)\nmodule = my game\nbuild = ab12\nstack:\nlibc.so.6+0x10\nmy game+0x1000\nmy game+0x2000\nmy game+0x2000\n?+0x5\nmy game+0x3000\nmy game+0x4000\n";
+    CrashStack stack = parseStack(crash);
+    CHECK(stack.module == "my game" && stack.build == "ab12" && stack.frames.size() == 7);
+    CHECK(stack.frames.size() == 7 && !stack.frames[0].own && stack.frames[1].own && stack.frames[1].offset == 0x1000 && !stack.frames[4].own);
+    CHECK(stackKey(stack) == "my game ab12 1000 < 2000 < 2000");
+    CHECK(crashFrame(stack) == &stack.frames[1] && frameText(stack.frames[1]) == "my game+0x1000");
+
+    // Names: two builds with other offsets are the same crash, inlined functions and the way out of an abort don't count
+    const std::vector<std::vector<CodePlace>> found = parseAddr2line(
+        "0x0000000000001000\ngame::Vec::at(int)\n/src/Vec.h:10\ngame::hit(game::Body&)\n/src/Hit.cpp:42 (discriminator 3)\n0x0000000000002000\n??\n??:0\n0x3000\nmain\n??:?\n", 4);
+    CHECK(found.size() == 4 && found[0].size() == 2 && found[0][1].function == "game::hit" && found[0][1].line == 42 && found[0][1].file == "/src/Hit.cpp");
+    CHECK(parseAddr2line("0x1\nf\n./build/linux/Export/./build/linux/Export/./sim/A.cpp:3\n", 1)[0][0].file == "sim/A.cpp");
+    CHECK(found.size() == 4 && found[1].empty() && found[2].size() == 1 && found[2][0].file.empty() && found[3].empty());
+    const std::vector<std::vector<CodePlace>> mac = parseAtos("game::at(int) (in Game) (Vec.h:10)\ngame::hit(int) (in Game) (Hit.cpp:42)\n\n0x100002000\n\nmain (in Game) + 12\n", 3);
+    CHECK(mac.size() == 3 && mac[0].size() == 2 && mac[0][1].function == "game::hit" && mac[0][1].file == "Hit.cpp" && mac[0][1].line == 42);
+    CHECK(mac.size() == 3 && mac[1].empty() && mac[2].size() == 1 && mac[2][0].function == "main" && mac[2][0].line == 0);
+    const fs::path user = root / "stacks";
+    const SymbolSource source{str(user / "game"), {}, str(user / "cache")};
+    std::string problem;
+    CHECK(!resolveStack(source, stack, problem) && problem.find("ab12") != std::string::npos);
+    const auto report = [&](const char* name, const std::string& build, const std::string& text) {
+        const fs::path path = user / name;
+        write(path, zip({{"info.txt", bytes("# MealKit crash report\n")}, {"crash.txt", bytes(text)}, {"log.txt", bytes("[  1.0][ERROR] Assertion failed: p (Hit.cpp:9)\n")}}));
+        write(user / "cache" / (build + ".txt"), bytes("10\tgame::raiseAbort\t\t0\n20\tgame::Vec::at\tVec.h\t10\n20\tgame::hit\t/src/Hit.cpp\t42\n30\tgame::step\t/src/World.cpp\t7\n40\tmain\t\t0\n"
+                                                       "120\tgame::hit\t/src/Hit.cpp\t43\n130\tgame::step\t/src/World.cpp\t9\n140\tmain\t\t0\n"));
+        Entry e;
+        e.kind = Kind::Crash;
+        e.path = str(path);
+        Report r;
+        CHECK(loadReport(e, r));
+        resolveCrash(r, source);
+        return r;
+    };
+    const std::string head = "module = g\nbuild = ";
+    std::vector<Report> all;
+    all.push_back(report("a.zip", "aa1", "signal = 11\n" + head + "aa1\nstack:\ng+0x20\ng+0x30\ng+0x40\n"));
+    all.push_back(report("b.zip", "aa2", "exception = c0000005\n" + head + "aa2\nstack:\nntdll.dll+0x9\ng+0x120\ng+0x130\ng+0x130\ng+0x140\n"));
+    all.push_back(report("c.zip", "aa2", "signal = 11\n" + head + "aa2\nstack:\ng+0x130\ng+0x140\n"));
+    all.push_back(report("d.zip", "aa2", "exception = e0000ab0 (abort)\n" + head + "aa2\nstack:\ng+0x10\ng+0x30\ng+0x40\n"));
+    CHECK(all[0].crashSite == "signal 11 at game::Vec::at (Vec.h:10)" && all[0].stackProblem.empty());
+    CHECK(sameCrash(all, 0) == std::vector<size_t>({0, 1}) && sameCrash(all, 2).size() == 1);
+    CHECK(all[3].crashSite == "e0000ab0 (abort) at game::step (World.cpp:7): Assertion failed: p (Hit.cpp:9)" && all[3].crashKey == "abort at game::step < main");
+    CHECK(all[0].summaryText().find("(inlined)") != std::string::npos && all[0].summaryText().find("g+0x20") == std::string::npos);
+    // An abort on Windows without names: only the log tells them apart
+    CHECK(report("e.zip", "aa2", "exception = e0000ab0 (abort)\n" + head + "bb\nstack:\ng+0x1\ng+0x2\n").crashKey == "e0000ab0 (abort): Assertion failed: p (Hit.cpp:9)");
+    // MkKit's stacks have no build: shown, not looked up
+    stack = parseStack("signal = 6\nplace = MkQA+0x1a2b\n\nstack:\n/lib/libc.so.6(abort+0xd3) [0x7f01]\n/opt/MkQA(+0x1a2b) [0x5501]\n");
+    CHECK(stack.frames.size() == 2 && stack.module == "MkQA" && stack.frames[0].places.size() == 1 && stack.frames[1].own && stack.frames[1].offset == 0x1a2b);
+    CHECK(findSymbols(source, "../x", "aa1").empty());
+}
+
+void testTriage(const fs::path& root) {
+    const fs::path dir = root / "triage";
+    const auto entry = [&](const char* name, const char* version, const char* key, std::vector<Report>& all, std::vector<Triage>& triage) {
+        Report r;
+        r.entry.path = str(dir / (std::string(name) + ".zip"));
+        r.entry.name = name;
+        r.entry.kind = Kind::Crash;
+        r.crashKey = key;
+        r.info.emplace_back("gameVersion", version);
+        write(dir / (std::string(name) + ".zip"), bytes("x"));
+        triage.push_back(readTriage(r.entry));
+        all.push_back(std::move(r));
+    };
+    CHECK(compareVersions("0.9.10", "0.9.9") > 0 && compareVersions("1.0", "1.0.0") == 0 && compareVersions("0.9", "1") < 0);
+    std::vector<Report> all;
+    std::vector<Triage> triage;
+    entry("c", "0.3.0", "k", all, triage), entry("b", "0.2.0", "k", all, triage), entry("a", "0.1.0", "k", all, triage), entry("z", "0.1.0", "", all, triage);
+    std::string error;
+    CHECK(groupTriage(all, triage, 1).from == 1 && !groupTriage(all, triage, 1).cameBack);
+    write(dir / "a.qa.txt", bytes("priority high\nstatus open\n")); // written by hand, with a line of a newer version
+    CHECK(changeTriage(all[2].entry, "dana", [](Triage& t) { t.status = Status::Fixed, t.fixedIn = "0.2.5", t.note = "two\nlines \\n"; }, error));
+    triage[2] = readTriage(all[2].entry);
+    CHECK(triage[2].status == Status::Fixed && triage[2].note == "two\nlines \\n" && triage[2].others.size() == 1 && triage[2].changed.find("dana") != std::string::npos);
+    CHECK(groupTriage(all, triage, 0).from == 2 && groupTriage(all, triage, 0).cameBack);
+    all[0].info[0].second = "0.2.4"; // an old build that somebody still plays
+    CHECK(!groupTriage(all, triage, 0).cameBack);
+    CHECK(groupTriage(all, triage, 3).from == 3);
+
+    // The shared folder
+    const fs::path shared = dir / "shared";
+    write(dir / "game" / "crash" / "2026-12-01_10-00.zip", zip({{"crash.txt", bytes("signal = 11\n")}}));
+    const std::vector<Entry> own = listEntries(str(dir / "game"));
+    CHECK(own.size() == 1 && !shareReport(own[0], str(shared), "me@pc", error)); // no such folder: not made somewhere by a typing mistake
+    fs::create_directories(shared);
+    CHECK(own.size() == 1 && changeTriage(own[0], "me", [](Triage& t) { t.owner = "lee"; }, error) && shareReport(own[0], str(shared), "me@pc", error));
+    write(shared / "ann@b" / "bugreports" / "2026-12-02_10-00.zip", zip({{"info.txt", bytes("note = x\n")}}));
+    write(shared / "2026-12-03_10-00.zip", zip({{"crash.txt", bytes("signal = 6\n")}}));
+    const std::vector<Entry> merged = mergeEntries(own, listShared(str(shared)), "me@pc");
+    CHECK(merged.size() == 3);
+    if (merged.size() == 3) {
+        CHECK(merged[0].from == "?" && merged[1].from == "ann@b" && merged[2].from == "me@pc" && readTriage(merged[2]).owner == "lee");
+        Report r;
+        CHECK(loadReport(merged[0], r) && r.entry.kind == Kind::Crash);
+    }
+
+    // Issues
+    CHECK(githubRepository("git@github.com:a/b.git") == "a/b" && githubRepository("https://github.com/a/b") == "a/b" && githubRepository("https://gitlab.com/a/b").empty());
+    CHECK(issueUrl("a/b", "#12") == "https://github.com/a/b/issues/12" && issueUrl("", "12").empty() && issueUrl("a/b", "soon").empty() && issueUrl("", "https://x/1") == "https://x/1");
+    Report r;
+    r.entry.kind = Kind::Bug;
+    r.entry.path = "/home/dana/x.zip";
+    r.info = {{"note", "falls & dies"}, {"cpu", "a|b"}};
+    CHECK(issueTitle(r) == "falls & dies" && issueBody(r).find("a\\|b") != std::string::npos && issueBody(r).find("dana") == std::string::npos);
+    CHECK(newIssueUrl("a/b", "x & y", "1\n2") == "https://github.com/a/b/issues/new?title=x%20%26%20y&body=1%0A2");
+    CHECK(newIssueUrl("a/b", "t", std::string(20000, '"')).size() <= 7500);
+
+    // Settings
+    const fs::path project = dir / "project";
+    write(project / "mealkit.project", bytes("name Game\n"));
+    write(project / ".git" / "config", bytes("[core]\n\tbare = false\n[remote \"origin\"]\n\turl = https://github.com/me/game.git\n"));
+    Project p;
+    CHECK(readProject(str(project), p) && readQaSettings(p).github == "me/game" && readQaSettings(p).sharedReports.empty());
+    CHECK(setSharedReports(p, str(shared)) && readQaSettings(p).sharedReports == str(shared));
+    write(project / "qa" / "settings.txt", bytes("github x/y\nresults ../res\nsymbols /a\nsymbols b\nsuite nightly smoke slow\n"));
+    const QaSettings s = readQaSettings(p);
+    CHECK(s.github == "x/y" && s.results == str(dir / "res") && s.symbols.size() == 2 && s.symbols[1] == str(project / "b"));
+    CHECK(s.suites.size() == 1 && s.suites[0].name == "nightly" && s.suites[0].tags.size() == 2);
+}
+
+void testScenarios(const fs::path& root) {
+    const std::string text = "# The bot falls\r\n# twice\r\nseed 7\r\n\r\ntick 10 slots[0].falls == 0\r\n# in between\r\ntick 2.5s  parts[0].flow.phase   ==  Playing now\r\n";
+    ScenarioDoc d = ScenarioDoc::parse(text);
+    CHECK(d.text() == text && d.value("seed") == "7" && d.value("scene").empty() && d.checks().size() == 2 && d.problems().empty());
+    CHECK(d.checks()[1].check.when == "2.5s" && d.checks()[1].check.value == "Playing now");
+    d.setTags({"smoke", "net"});
+    d.setValue("ticks", "300");
+    d.setParam("seed", {"1", "2"});
+    d.setCheck(d.checks()[0].line, {"20", "slots[0].falls", "<", "3"});
+    d.addCheck({"30", "tick", "==", "31"});
+    CHECK(d.text().rfind("# The bot falls\r\n# twice\r\n", 0) == 0 && d.text().find("tick 20 slots[0].falls < 3\r\n# in between\r\n") != std::string::npos);
+    CHECK(d.tags().size() == 2 && d.params().size() == 1 && d.value("ticks") == "300" && d.checks().size() == 3 && d.problems().empty());
+    d.setTags({}), d.setParam("seed", {}), d.setValue("ticks", ""), d.removeLine(d.checks()[2].line);
+    d.setCheck(d.checks()[0].line, {"10", "slots[0].falls", "==", "0"});
+    CHECK(d.text() == text);
+    CHECK(ScenarioDoc::parse("speed 3\nseed x\ntick 1 a = 2\n#@ param speed 1\ntick -1 a == 2\ntick 1 a ==\n").problems().size() == 6);
+    CHECK(!checkProblem({"1.5", "a", "==", "1"}).empty() && checkProblem({"1.5s", "a", "==", "1"}).empty());
+
+    const fs::path dir = root / "scenarios";
+    write(dir / "tests" / "a.scenario", bytes("#@ tags smoke\n#@ param seed 1 2 3\n#@ param inputs x.rec y.rec\ninputs x.rec\ntick 1 a == 1\n"));
+    write(dir / "tests" / "b.scenario", bytes("seed 1\ntick 1 a == 1\n"));
+    const std::vector<TestItem> items = testItems({str(dir / "tests" / "a.scenario"), str(dir / "tests" / "b.scenario")});
+    CHECK(items.size() == 7 && items[6].id == "b" && items[1].id == "a [seed 1, inputs y.rec]");
+    CHECK(tagsMatch({"smoke"}, {}) && tagsMatch({"smoke"}, {"net", "smoke"}) && !tagsMatch({"smoke", "slow"}, {"smoke", "-slow"}) && tagsMatch({}, {"-slow"}) && !tagsMatch({}, {"smoke"}));
+    std::string error, variant;
+    CHECK(scenarioToRun(items[6], str(dir / "work"), error) == items[6].file);
+    const std::string ran = scenarioToRun(items[1], str(dir / "work" / "v"), error);
+    CHECK(mkcontract::readFile(ran, variant));
+    CHECK(variant == "#@ tags smoke\n#@ param seed 1 2 3\n#@ param inputs x.rec y.rec\ninputs ../../tests/y.rec\ntick 1 a == 1\nseed 1\n"); // the check keeps its line
+
+    const auto fields = parseFields("Build: x\nQUERY {\"tick\":3,\"state\":{\"tick\":\"4\",\"name\":\"a \\\"b\\\"\",\"slots[0].falls\":\"0\"},\"tuning\":{\"x\":\"1\"}}\n");
+    CHECK(fields.size() == 3 && fields[1].second == "a \"b\"" && fields[2].first == "slots[0].falls" && parseFields("nothing").empty());
+
+    // Checklists
+    Project p;
+    write(dir / "mealkit.project", bytes("name Game\n"));
+    CHECK(readProject(str(dir), p) && readChecklists(p).empty());
+    std::string path;
+    CHECK(writeNewChecklist(p, "Before a release", path, error) && !writeNewChecklist(p, "Before a release", path, error));
+    const std::vector<Checklist> lists = readChecklists(p);
+    CHECK(lists.size() == 1 && lists[0].title == "Before a release" && lists[0].items.size() == 2 && lists[0].items[0].section == "Start");
+    if (lists.empty()) return;
+    const std::string item = lists[0].items[0].text;
+    CHECK(addCheckRecord(lists[0], {"2026-01-02 10:00", "0.2 b", "ann", "fail", item, "black\tscreen"}, error));
+    CHECK(addCheckRecord(lists[0], {"2026-01-01 10:00", "0.1 a", "lee", "pass", item, ""}, error));
+    const std::vector<CheckRecord> records = readCheckRecords(lists[0]);
+    CHECK(records.size() == 2 && lastRecord(records, item, "") && lastRecord(records, item, "")->note == "black screen");
+    CHECK(lastRecord(records, item, "0.1 a") && lastRecord(records, item, "0.1 a")->who == "lee" && !lastRecord(records, item, "0.3"));
+}
+
+void testRunner([[maybe_unused]] const fs::path& root) {
+    CHECK(firstDifference("0 a\n1 b\n2 c\n", "0 a\n1 b\n") == -1 && firstDifference("0 a\n1 b\n", "0 a\n1 c\n") == 1 && firstDifference("", "0 a\n") == -1);
+    const std::vector<uint8_t> rec = randomRecording({5, 2, 100, ""});
+    const Recording header = readRecording(rec);
+    CHECK(header.valid && header.players == 2 && header.ticks == 100 && header.seed == 5);
+    CHECK(rec == randomRecording({5, 2, 100, ""}) && rec != randomRecording({6, 2, 100, ""}));
+    const std::vector<MpCase> matrix = mpMatrix(600, {1, 3}, {0, 80}, {}, {0.0, 2.5});
+    CHECK(matrix.size() == 8 && mpCaseName(matrix[0]) == "mp_test [clients 1, ticks 600]" && mpCaseName(matrix[7]) == "mp_test [ticks 600, lag 80, loss 2.5]");
+    CHECK(mpCaseName({}) == "mp_test" && mpTestTimeout({3, 900, 100, 0, 0}) > mpTestTimeout({}));
+#if !defined(_WIN32)
+    // A game made of a script: what the scenario's name asks for
+    const fs::path dir = root / "runner";
+    write(dir / "mealkit.project", bytes("name Game\n"));
+    write(dir / "build.bat", bytes(""));
+    write(dir / "game", bytes("#!/bin/sh\n"
+                              "while [ $# -gt 0 ]; do case \"$1\" in --test) t=\"$2\"; shift;; --hash-log) h=\"$2\"; shift;; esac; shift; done\n"
+                              "echo \"Build: version 0.1.0, commit abc, simulation 73c907401a03a143, clang-x64\"\n"
+                              "n=$(cat \"$t.count\" 2>/dev/null || echo 0); n=$((n+1)); echo $n > \"$t.count\"\n"
+                              "[ -n \"$h\" ] && echo \"0 aa\" > \"$h\"\n"
+                              "case \"$t\" in\n"
+                              "*bad*) echo \"SCENARIO FAIL $t:3 tick 1 a == 1 (got 2)\"; echo \"SCENARIO FAIL $t failed=1/2\"; exit 6;;\n"
+                              "*flaky*) [ $n = 1 ] && exit 3;;\n"
+                              "*differs*) echo \"1 $n\" >> \"$h\";;\n"
+                              "*slow*) sleep 20;;\n"
+                              "esac\n"
+                              "echo \"SCENARIO ok $t checks=2\"\n"));
+    fs::permissions(dir / "game", fs::perms::owner_all);
+    for (const char* name : {"good", "bad", "flaky", "differs"}) write(dir / "tests" / (std::string(name) + ".scenario"), bytes("seed 1\ntick 1 a == 1\n"));
+    write(dir / "tests" / "variant_bad.scenario", bytes("#@ param seed 4 5\nseed 1\ntick 1 a == 1\n"));
+    Project p;
+    CHECK(readProject(str(dir), p));
+    std::vector<RunTask> tasks;
+    std::string error;
+    for (const TestItem& item : testItems(listScenarios(p))) CHECK(scenarioTask(p, str(dir / "game"), item, {.retries = 2}, tasks.emplace_back(), error));
+    CHECK(tasks.size() == 6);
+    std::map<std::string, TestResult> results;
+    {
+        Runner runner;
+        runner.add(tasks, 3);
+        runner.wait();
+        for (TestResult& r : runner.take()) results[r.id] = r;
+        CHECK(runner.left() == 0);
+    }
+    CHECK(results["good"].state == TestState::Passed && results["good"].runs == 1 && results["good"].checks == 2 && results["good"].build.rfind("version 0.1.0", 0) == 0);
+    CHECK(results["bad"].state == TestState::Failed && results["bad"].runs == 3 && results["bad"].failures.size() == 1);
+    CHECK(results["flaky"].state == TestState::Flaky && results["flaky"].failedRuns == 1 && results["flaky"].failures.size() == 1);
+    CHECK(testCase(results["flaky"]).passed && junitXml("g", {testCase(results["flaky"])}).find("<flakyFailure") != std::string::npos);
+    CHECK(results["variant_bad [seed 4]"].state == TestState::Failed);
+    if (!results["variant_bad [seed 4]"].failures.empty()) CHECK(results["variant_bad [seed 4]"].failures[0].rfind(str(dir / "tests" / "variant_bad.scenario") + ":3", 0) == 0);
+    const auto run = [&](const char* name, const RunSettings& settings) {
+        RunTask t;
+        CHECK(scenarioTask(p, str(dir / "game"), testItems({str(dir / "tests" / (std::string(name) + ".scenario"))})[0], settings, t, error));
+        return runTask(t, {});
+    };
+    CHECK(run("differs", {.repeat = 3}).state == TestState::Failed && run("differs", {}).state == TestState::Passed);
+    fs::remove(dir / "tests" / "flaky.scenario.count");
+    const TestResult repeated = run("flaky", {.repeat = 4});
+    CHECK(repeated.state == TestState::Failed && repeated.runs == 4 && repeated.failedRuns == 1);
+    CHECK(run("good", {.soakSeconds = 0.3}).runs > 1);
+    write(dir / "tests" / "slow.scenario", bytes("tick 1 a == 1\n"));
+    const TestResult late = run("slow", {.timeoutSeconds = 1});
+    CHECK(late.state == TestState::Failed && !late.failures.empty() && late.failures[0] == timeoutMessage(1));
+    {
+        Runner runner;
+        RunTask t;
+        scenarioTask(p, str(dir / "game"), testItems({str(dir / "tests" / "slow.scenario")})[0], {}, t, error);
+        runner.add({t, t}, 1);
+        runner.stop();
+        runner.wait();
+        std::vector<TestResult> news = runner.take();
+        CHECK(!news.empty() && news.back().state == TestState::NotRun);
+        t = {};
+        scenarioTask(p, str(dir / "game"), testItems({str(dir / "tests" / "good.scenario")})[0], {}, t, error);
+        runner.add({t}, 1); // goes on after a stop
+        runner.wait();
+        news = runner.take();
+        CHECK(!news.empty() && news.back().state == TestState::Passed);
+    }
+    RunTask random;
+    CHECK(randomTask(p, str(dir / "game"), {.seed = 3, .ticks = 60, .scene = ""}, {}, random, error) && fs::exists(random.file));
+    CHECK(runTask(random, {}).state == TestState::Passed && !fs::exists(random.file));
+    CHECK(fs::is_empty(dir / "build" / "mkqa" / "hashes"));
+#endif
+}
+
+void testHistory(const fs::path& root) {
+    const std::string folder = str(root / "history");
+    const auto result = [](const char* id, TestState state, double seconds, const char* message = "") {
+        TestResult r;
+        r.id = id, r.state = state, r.seconds = seconds, r.runs = 1, r.failedRuns = state != TestState::Passed;
+        if (*message) r.failures = {message};
+        return r;
+    };
+    const auto keep = [&](const char* version, const char* date, const std::vector<TestResult>& results, const char* system = "clang-x64") {
+        BuildRecord b = buildOf(std::string("version ") + version + ", commit c6ea04d, simulation 73c907401a03a143, " + system, "");
+        CHECK(b.version == version && b.commit == "c6ea04d" && b.id == "73c907401a03" && b.system == system);
+        b.first = date;
+        std::string error;
+        CHECK(keepResults(folder, b, results, 0, error));
+    };
+    using S = TestState;
+    CHECK(readResults(folder).empty() && htmlReport("Game", {}).find("No test results") != std::string::npos);
+    keep("0.1", "2026-01-01 10:00", {result("a", S::Passed, 1), result("b [seed 1]", S::Failed, 1, "x\ty\nz"), result("c", S::Passed, 1), result("never", S::NotRun, 0)});
+    keep("0.1", "2026-01-01 10:00", {result("a", S::Passed, 2)}); // the same build again
+    keep("0.2", "2026-01-02 10:00", {result("a", S::Passed, 1), result("b [seed 1]", S::Passed, 1)});
+    keep("0.2", "2026-01-02 10:00", {result("a", S::Failed, 1)}, "msvc-x64"); // another system
+    keep("0.10", "2026-01-03 10:00", {result("a", S::Failed, 1, "tick 1 <a> == 1"), result("b [seed 1]", S::Passed, 9), result("c", S::Flaky, 1, "once"), result("d", S::Passed, 1)});
+    const std::vector<BuildRecord> builds = readResults(folder);
+    CHECK(builds.size() == 4 && builds[0].version == "0.1" && builds.back().version == "0.10");
+    if (builds.size() != 4) return;
+    const TestRecord* a = builds[0].find("a");
+    CHECK(a && a->runs == 2 && a->seconds == 2.0 && a->date.size() == 16 && !builds[0].find("never"));
+    CHECK(builds[0].find("b [seed 1]") && builds[0].find("b [seed 1]")->message == "x y" && builds[0].find("b [seed 1]")->state == S::Failed);
+    const std::vector<TestChange> changes = compareBuilds(builds, 3);
+    CHECK(changes.size() == 4);
+    if (changes.size() == 4) {
+        CHECK(changes[0].id == "a" && changes[0].kind == TestChange::Kind::Broke && changes[0].since == builds[1].label() + "" );
+        CHECK(changes[1].id == "c" && changes[1].kind == TestChange::Kind::Flaky && changes[2].kind == TestChange::Kind::New);
+        CHECK(changes[3].id == "b [seed 1]" && changes[3].slower() && changes[3].before == 1.0);
+    }
+    const std::string page = htmlReport("Game <1>", builds);
+    CHECK(page.find("Game &lt;1&gt;") != std::string::npos && page.find("tick 1 &lt;a&gt; == 1") != std::string::npos && page.find("msvc-x64") != std::string::npos);
+    std::string error;
+    TestResult withFile = result("e", S::Failed, 1, "/pc/tests/e.scenario:6 tick 1 a == 1 (got 0)");
+    withFile.file = "/pc/tests/e.scenario";
+    CHECK(keepResults(folder, builds[3], {withFile, result("random [seed 1]", S::Passed, 1), result("random [seed 2]", S::Failed, 1, "crash"), result("random [seed 3]", S::Passed, 1)}, 0, error));
+    CHECK(keepResults(folder, builds[3], {result("random [seed 4]", S::Passed, 1)}, 0, error));
+    const BuildRecord last = readResults(folder).back();
+    CHECK(last.find("e") && last.find("e")->message == "line 6 tick 1 a == 1 (got 0)");
+    CHECK(last.find("random input") && last.find("random input")->state == S::Failed && last.find("random input")->runs == 4 && last.find("random input")->message == "random [seed 2]: crash");
+    CHECK(keepResults(folder, builds[3], {result("a", S::Passed, 1)}, 2, error) && readResults(folder).size() == 2);
+}
+
 void testJunit() {
     const std::string x = junitXml("My \"Game\"", {{"jump", true, 0.5, {}, "x"}, {"fall", false, 0.25, "3: hp < 0 & dead\nsecond", "out\x01put"}});
     CHECK(x.find("<testsuite name=\"My &quot;Game&quot;\" tests=\"2\" failures=\"1\" time=\"0.750\">") != std::string::npos);
@@ -423,10 +753,10 @@ void testTests(const fs::path& root) {
     const MpTestResult endedGame = mpTestResult("", 1, 90.0, 90);
     CHECK(!endedGame.passed && endedGame.line == "FAIL: " + timeoutMessage(90) && endedGame.seconds == 90.0);
 
-    // Build root: a project with build.bat, an engine sample (samples/<name> of a repo with engine/src/mealkit), else the folder
+    // Build root: a project with build.bat, an engine sample (samples/<name> of a repo with engine/core), else the folder
     const fs::path engine = root / "eng";
     write(engine / "build.bat", bytes("x"));
-    write(engine / "engine" / "src" / "mealkit" / "x.h", bytes("x"));
+    write(engine / "engine" / "core" / "x.h", bytes("x"));
     write(engine / "samples" / "demo" / "mealkit.project", bytes("name demo\n"));
     Project sample;
     CHECK(readProject(str(engine / "samples" / "demo"), sample));
@@ -438,7 +768,7 @@ void testTests(const fs::path& root) {
     write(engine / "build" / "Release" / "bin" / "demo_headless", bytes("x"));
 #endif
     CHECK(!headlessExe(sample).empty());
-    const std::vector<std::string> mp = mpTestArgs(sample, 3, 900);
+    const std::vector<std::string> mp = mpTestArgs(sample, {});
     CHECK(mp.size() > 6 && mp[mp.size() - 1] == "900" && mp[mp.size() - 3] == "3");
     CHECK(mp.end() != std::find_if(mp.begin(), mp.end(), [&](const std::string& a) {
               return mkcontract::sameDirectory(fs::path(a).parent_path().parent_path().string(), str(engine));
@@ -551,14 +881,20 @@ void testTranslations() {
 } // namespace
 
 int main() {
-    const fs::path root = fs::temp_directory_path() / "mkqa_tests";
     std::error_code ec;
+    // The real name of the folder, as projects report theirs: the temp folder can be a link (macOS) or a short name (RUNNER~1)
+    const fs::path root = fs::weakly_canonical(fs::temp_directory_path(), ec) / "mkqa_tests";
     fs::remove_all(root, ec);
     fs::create_directories(root);
     testRecording();
     testZip(root);
     testReports(root);
     testCrashes(root);
+    testStacks(root);
+    testTriage(root);
+    testScenarios(root);
+    testRunner(root);
+    testHistory(root);
     testJunit();
     testProject(root);
     testTests(root);
