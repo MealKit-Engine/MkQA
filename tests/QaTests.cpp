@@ -872,10 +872,9 @@ void testFiles(const fs::path& root) {
     CHECK(newerSource(project, str(p / "nothing")).empty());
 }
 
-// Every tr()/trf()/trn() text of the app has its Korean line (mkkit/StringsTest.h)
+// Every tr()/trf()/trn() text of the app has its line in every strings/<code>.txt (mkkit/StringsTest.h)
 void testTranslations() {
-    setLanguage("ko");
-    CHECK(mkkit::checkStrings(MKQA_SOURCE_DIR "/tool", &hasTranslation) == 0);
+    CHECK(mkkit::checkStrings(MKQA_SOURCE_DIR "/tool", MKQA_SOURCE_DIR "/strings") == 0);
 }
 
 } // namespace

@@ -89,7 +89,7 @@ build.bat install    :: also copy to %LOCALAPPDATA%\MealKit\tools\qa (the editor
 
 Other systems: `cmake -S . -B build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build/linux && ctest --test-dir build/linux` (`build/<os>`: `linux`, `macos`).
 
-Command line: `MkQA [--project <folder>] [--select <report name>] [--file <file>] [--tests] [--lang ko|en]`. `--file` shows one recording (`.rec`) or report (`.zip`) from anywhere: relative to the project's `assets/` or to the project, or a full path; without `--project` the project is the one the file is in.
+Command line: `MkQA [--project <folder>] [--select <report name>] [--file <file>] [--tests] [--lang <code>]`. `--file` shows one recording (`.rec`) or report (`.zip`) from anywhere: relative to the project's `assets/` or to the project, or a full path; without `--project` the project is the one the file is in.
 
 Without a window:
 
@@ -120,7 +120,7 @@ MkQA --project . --run-tests --suite nightly --retry 1 --random 50 --seed %RUN_N
 - The user folder and project lists come from [MealKit-Contract](https://github.com/MealKit-Engine/MealKit-Contract) (`third_party/mkcontract`). SDL and Dear ImGui stay at the same versions as MkAudio and MkManager.
 - The look, widgets, strings and the suite language come from [MkKit](https://github.com/MealKit-Engine/MkKit) (`third_party/mkkit`, the same code as the other suite tools). Change them there and copy a tag in with its `tools/vendor.ps1`.
 - Every action is in one command table: Ctrl+P opens the command palette, F1 lists the shortcuts (click one to change it; kept in `shortcuts.txt` in the app's folder), and `--command <name>` / `--palette <text>` drive them from the command line.
-- Data is in `src/` (no window, under test: `build\windows\mkqa_tests.exe`), the screen in `tool/`. Screen text is English in `tr("...")` with Korean in `src/Strings.cpp`; the tests catch missing entries.
+- Data is in `src/` (no window, under test: `build\windows\mkqa_tests.exe`), the screen in `tool/`. Screen text is English in `tr("...")` with the other languages in `strings/<code>.txt`; the tests catch missing lines.
 - Contributing: see the [MealKit contributing guide](https://github.com/MealKit-Engine/.github/blob/main/CONTRIBUTING.md).
 
 ## Third-party code

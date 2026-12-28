@@ -1,5 +1,5 @@
 // MkQA executable: SDL3 window + SDL_Renderer + Dear ImGui (same framework as MkAudio/Manager). The actual screen is App.
-//   MkQA [--project <MealKit project folder>] [--select <report name>] [--file <.rec or report .zip>] [--lang ko|en] [--tests]
+//   MkQA [--project <MealKit project folder>] [--select <report name>] [--file <.rec or report .zip>] [--lang <code>] [--tests]
 //        [--frames N --capture <png>]   --file: relative to the project's assets/ or folder, or a full path; it doesn't have to be one of the game's own
 //   Without a window (Cli.cpp), for scripts and CI:
 //   MkQA --list [--project <folder>] [--file <file>]   the game's reports and replays, with --file only that file
