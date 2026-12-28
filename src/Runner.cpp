@@ -1,6 +1,7 @@
 #include "mkqa/Runner.h"
 
 #include <mkcontract/Files.h>
+#include <mkcontract/Text.h>
 #include <mkkit/Jobs.h>
 
 #include <algorithm>
@@ -9,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <random>
+#include <string_view>
 #include <system_error>
 #include <utility>
 
@@ -280,6 +282,74 @@ TestResult runTask(const RunTask& task, const std::function<bool()>& stopRequest
         removeFile(task.file.substr(0, task.file.size() - 9) + ".rec");
     }
     return r;
+}
+
+StateFields readStateFields(const Project& project, const std::string& headless, const ScenarioDoc& doc, const std::string& folder, uint32_t tick) {
+    StateFields out;
+    mkkit::RunOptions options;
+    options.stop = mkkit::StopMode::Kill;
+    options.timeoutSeconds = 60;
+    const auto run = [&](const std::vector<std::string>& args) {
+        mkkit::RunResult r = mkkit::runProgram(args, options);
+        if (out.build.empty()) out.build = buildLine(r.output);
+        return r;
+    };
+    const auto failed = [&](const std::string& output, bool timedOut = false) {
+        out.list.clear();
+        if (timedOut) return out.error = timeoutMessage(options.timeoutSeconds), out;
+        out.error = output.substr(output.size() > 300 ? output.size() - 300 : 0);
+        return out;
+    };
+    const std::string inputs = doc.value("inputs");
+    const mkkit::RunResult bot = run(fieldArgs(headless, doc, inputs.empty() ? std::max(1u, tick) : 1)); // the game takes 0 for no end
+    out.list = parseFields(bot.output);
+    if (out.list.empty() || inputs.empty()) return out.list.empty() ? failed(bot.output, bot.timedOut) : out;
+
+    // The bot's run has the names, but other players and slots than the recording: --state-trace has those, without some kinds of values. So both
+    // give names, and a scenario whose checks all fail says what each one is
+    const std::string recording = mkcontract::utf8Of(mkcontract::pathOf(folder) / mkcontract::pathOf(inputs));
+    const std::string work = mkcontract::joinPath(workFolder(project), "fields"), name = ownName();
+    const std::string trace = mkcontract::joinPath(work, name + ".txt"), probe = mkcontract::joinPath(work, name + ".scenario");
+    std::error_code ec;
+    fs::create_directories(mkcontract::pathOf(work), ec);
+    std::vector<std::string> args = {headless, "--replay-inputs", recording, "--exit-tick", std::to_string(std::max(1u, tick)), "--state-trace", trace, "--state-trace-every", "4000000000"};
+    if (const std::string scene = doc.value("scene"); !scene.empty()) args.push_back("--scene"), args.push_back(scene);
+    const mkkit::RunResult replay = run(args);
+    const std::string traced = readText(trace);
+    removeFile(trace);
+    std::vector<std::string> names;
+    uint32_t end = 0;
+    for (const std::string& line : mkcontract::splitLines(traced)) {
+        const size_t space = line.find(' ');
+        if (space == std::string::npos) continue;
+        if (line.rfind("T ", 0) == 0) end = static_cast<uint32_t>(std::strtoul(line.c_str() + 2, nullptr, 10)), names.clear();
+        else names.push_back(line.substr(0, space));
+    }
+    if (names.empty() || replay.timedOut) return failed(replay.output, replay.timedOut);
+    if (tick > end) return failed("the recording ends at tick " + std::to_string(end));
+    for (const auto& [path, value] : out.list) names.push_back(path);
+    std::sort(names.begin(), names.end());
+    names.erase(std::unique(names.begin(), names.end()), names.end());
+
+    const std::string way = pathFrom(work, recording);
+    if (way.empty()) return failed("the recording is on another drive than " + work);
+    std::string text = "inputs " + way + "\nticks " + std::to_string(tick + 1) + "\n";
+    if (const std::string scene = doc.value("scene"); !scene.empty()) text += "scene " + scene + "\n";
+    for (const std::string& path : names)
+        if (path.find(' ') == std::string::npos) text += "tick " + std::to_string(tick) + " " + path + " == ?\n";
+    if (!mkcontract::writeFile(probe, text)) return failed("cannot write " + probe);
+    const mkkit::RunResult asked = run(scenarioArgs(headless, probe, false));
+    removeFile(probe);
+    out.list.clear();
+    const std::string prefix = " tick " + std::to_string(tick) + " ", middle = " == ? (got ";
+    for (const std::string& line : parseScenarioOutput(asked.output, asked.exitCode).failures) {
+        const size_t from = line.find(prefix), to = line.find(middle);
+        if (from == std::string::npos || to == std::string::npos || line.back() != ')') continue;
+        std::string value = line.substr(to + middle.size(), line.size() - 1 - to - middle.size());
+        if (constexpr std::string_view note = " (cannot read the expected value)"; value.ends_with(note)) value.resize(value.size() - note.size()); // "?" isn't one
+        if (value.rfind("(no such", 0) != 0 && value.rfind("(not a single", 0) != 0) out.list.emplace_back(line.substr(from + prefix.size(), to - from - prefix.size()), value);
+    }
+    return out.list.empty() ? failed(asked.output) : out;
 }
 
 std::string askBuild(const std::string& headless) {

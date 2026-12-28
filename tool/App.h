@@ -218,11 +218,8 @@ private:
         std::vector<std::string> undo, redo;
         ScenarioCheck added;    // the row for a new check
     } m_scenario;
-    struct Fields {
-        std::string key; // game, seed, scene and tick they are of
-        std::vector<std::pair<std::string, std::string>> list;
-        std::string build; // the game's "version ..., commit ..." line
-        std::string error;
+    struct Fields : StateFields {
+        std::string key; // game, seed, scene, recording and tick they are of
     } m_fields;
     std::future<Fields> m_fieldsRead;
     std::string m_fieldsAsked;

@@ -11,8 +11,11 @@
 
 #include <mkkit/Jobs.h>
 
+#include <SDL3/SDL.h>
+
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -193,6 +196,17 @@ int runTests(const Cli& cli) {
             results.push_back(r);
         }
     };
+    // As another program's job (mkkit/Jobs.h; MealKit-MCP) it says how far it is, and ends what it started when it is asked to stop
+    size_t told = std::string::npos;
+    bool stopped = false;
+    const auto tell = [&] {
+        if (told == done.size()) return;
+        told = done.size();
+        mkkit::JobProgress p;
+        p.fraction = static_cast<float>(told) / static_cast<float>(order.size());
+        p.what = std::to_string(told) + " of " + std::to_string(order.size()) + " tests";
+        mkkit::reportProgress(p);
+    };
     Runner runner;
     runner.add(std::move(tasks), cli.jobs >= 0 ? static_cast<unsigned>(cli.jobs) : settings.jobs);
     for (;;) {
@@ -200,8 +214,17 @@ int runTests(const Cli& cli) {
         for (TestResult& r : runner.take())
             if (r.ended()) done[r.id] = std::move(r);
         print();
+        tell();
         if (last) break;
+        if (!stopped && mkkit::jobStopRequested()) {
+            stopped = true;
+            runner.stop();
+        }
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    if (stopped) { // half a run says nothing about the build
+        std::printf("stopped: %zu of %zu tests ran\n", done.size(), order.size());
+        return 1;
     }
     std::printf("%zu passed, %d flaky, %d failed\n", results.size() - static_cast<size_t>(failed + flaky), flaky, failed);
 
@@ -269,6 +292,98 @@ int makeScenario(const Cli& cli) {
     return 1;
 }
 
+// --show --files: what is in the report, as files a program can look at
+int writeParts(const Report& report, const std::string& folder) {
+    std::vector<ZipEntry> parts;
+    std::string error;
+    bool repacked = false;
+    if (report.entry.kind != Kind::Replay && !readReportFiles(report.entry.path, parts, repacked, error)) {
+        std::printf("Cannot read %s: %s\n", report.entry.name.c_str(), error.c_str());
+        return 1;
+    }
+    for (const ZipEntry& part : parts) {
+        if (part.name != "screenshot.png" && part.name != "log.txt" && part.name != "replay.rec") continue;
+        const std::string path = mkcontract::joinPath(folder, part.name);
+        if (!writePage(path, std::string(part.data.begin(), part.data.end()))) return 1;
+        std::printf("wrote: %s\n", path.c_str());
+    }
+    return 0;
+}
+
+// --open: Open in Editor. The editor goes on after this program, without its output: a script that reads that would wait for the editor
+int openReport(const Cli& cli) {
+    Project project;
+    Report report;
+    if (!openProject(cli.project, project) || !findReport(project, readQaSettings(project), cli.open, report)) return 1;
+    std::string file, error;
+    const std::string editor = editorExe(project.engine);
+    if (!report.recording.valid) error = "it has no input recording (made outside a match)";
+    else if (editor.empty()) error = "the editor isn't built in " + project.engine;
+    else if (editorFile(report, file, error)) {
+        const std::vector<std::string> args = editorReplayArgs(editor, project, file);
+        std::vector<const char*> argv;
+        for (const std::string& a : args) argv.push_back(a.c_str());
+        argv.push_back(nullptr);
+        const SDL_PropertiesID how = SDL_CreateProperties();
+        SDL_SetPointerProperty(how, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, argv.data());
+        SDL_SetBooleanProperty(how, SDL_PROP_PROCESS_CREATE_BACKGROUND_BOOLEAN, true);
+        SDL_Process* process = SDL_CreateProcessWithProperties(how);
+        if (!process) error = SDL_GetError();
+        SDL_DestroyProperties(how);
+        SDL_DestroyProcess(process);
+    }
+    if (error.empty()) std::printf("opened %s in %s\n", report.entry.name.c_str(), editor.c_str());
+    else std::printf("Cannot open %s: %s\n", report.entry.name.c_str(), error.c_str());
+    return error.empty() ? 0 : 1;
+}
+
+// --fields: what a check can name, with the values at a tick
+int printFields(const Cli& cli) {
+    Project project;
+    if (!openProject(cli.project, project)) return 1;
+    const std::string headless = headlessExe(project);
+    if (headless.empty()) {
+        std::printf("Build the game first: no %s_headless in %s/build/<os>/Release/bin\n", project.name.c_str(), buildRoot(project).c_str());
+        return 1;
+    }
+    std::string text, folder = mkcontract::joinPath(project.directory, "tests");
+    if (!cli.file.empty()) {
+        const std::string file = resolveFile(project, cli.file);
+        if (file.empty() || !mkcontract::readFile(file, text)) {
+            std::printf("Cannot read %s\n", cli.file.c_str());
+            return 1;
+        }
+        folder = mkcontract::utf8Of(mkcontract::pathOf(file).parent_path());
+    }
+    ScenarioDoc doc = ScenarioDoc::parse(text);
+    if (!cli.scene.empty()) doc.setValue("scene", cli.scene);
+    if (cli.seedGiven) doc.setValue("seed", std::to_string(cli.seed));
+    const ScenarioCheck at{cli.tick.empty() ? "1" : cli.tick, "tick", "==", "0"};
+    if (const std::string problem = checkProblem(at); !problem.empty()) {
+        std::printf("--tick %s: %s\n", cli.tick.c_str(), problem.c_str());
+        return 1;
+    }
+    const double when = std::strtod(at.when.c_str(), nullptr);
+    const uint32_t tick = static_cast<uint32_t>(at.when.back() == 's' ? std::round(when * project.tickRate) : when);
+    warnOldBuild(project, headless);
+    const StateFields fields = readStateFields(project, headless, doc, folder, tick);
+    if (fields.list.empty()) {
+        std::printf("Cannot read the fields: %s\n", fields.error.c_str());
+        return 1;
+    }
+    std::printf("FIELDS tick %u, %s\n", tick, doc.value("inputs").empty() ? "the solo bot plays" : ("recording " + doc.value("inputs")).c_str());
+    for (const auto& [path, value] : fields.list) std::printf("%s = %s\n", path.c_str(), value.c_str());
+    return 0;
+}
+
+int writeScenario(const Cli& cli) {
+    Project project;
+    if (!openProject(cli.project, project)) return 1;
+    mkcontract::WriteJob job = cli.write;
+    job.project = project.directory;
+    return mkcontract::runWrite(job, {{".scenario"}, [&](const std::string& text) { return writeFindings(project, job.file, text); }, "tests"});
+}
+
 int showReport(const Cli& cli, bool issue) {
     Project project;
     Report report;
@@ -285,7 +400,7 @@ int showReport(const Cli& cli, bool issue) {
         if (!t.issue.empty()) std::printf("issue: %s\n", t.issue.c_str());
         if (!t.note.empty()) std::printf("note: %s\n", t.note.c_str());
         for (const std::string& f : attachedFiles(report.entry)) std::printf("file: %s\n", f.c_str());
-        return 0;
+        return cli.files.empty() ? 0 : writeParts(report, cli.files);
     }
     const std::string title = issueTitle(report), body = issueBody(report);
     std::printf("%s\n\n%s\n", title.c_str(), body.c_str());
@@ -343,7 +458,7 @@ bool Cli::take(int& i, int argc, char** argv) {
     const std::string a = argv[i];
     const auto flag = [&](const char* name, bool& out) { return a == name ? (out = true) : false; };
     if (flag("--list", list) || flag("--run-tests", runTests) || flag("--history", history) || flag("--mp-test", mpTest) || flag("--fail-on-flaky", failOnFlaky) ||
-        flag("--no-results", noResults))
+        flag("--no-results", noResults) || flag("--fields", fields) || write.take(i, argc, argv))
         return true;
     if (i + 1 >= argc) return false;
     const std::string v = argv[i + 1];
@@ -354,6 +469,9 @@ bool Cli::take(int& i, int argc, char** argv) {
     if (a == "--project") project = v;
     else if (a == "--file") file = v;
     else if (a == "--show") show = v;
+    else if (a == "--files") files = v;
+    else if (a == "--open") open = v;
+    else if (a == "--tick") tick = v;
     else if (a == "--issue") issue = v;
     else if (a == "--make-scenario") makeScenario = v;
     else if (a == "--junit") junit = v;
@@ -368,7 +486,7 @@ bool Cli::take(int& i, int argc, char** argv) {
     else if (a == "--repeat") repeat = std::max(1u, number());
     else if (a == "--soak") soak = secondsOf(v);
     else if (a == "--random") random = number();
-    else if (a == "--seed") seed = std::strtoull(v.c_str(), nullptr, 10);
+    else if (a == "--seed") seed = std::strtoull(v.c_str(), nullptr, 10), seedGiven = true;
     else if (a == "--players") players = number();
     else if (a == "--ticks") ticks = number();
     else if (a == "--scene") scene = v;
@@ -382,7 +500,10 @@ bool Cli::take(int& i, int argc, char** argv) {
 }
 
 int Cli::run() {
+    if (write.asked()) return writeScenario(*this);
     if (project.empty() && !file.empty()) project = projectAbove(file);
+    if (fields) return printFields(*this);
+    if (!open.empty()) return openReport(*this);
     if (list) return printList(*this);
     if (runTests) return mkqa::tool::runTests(*this);
     if (history) return printHistory(*this);

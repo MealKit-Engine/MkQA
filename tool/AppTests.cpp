@@ -521,21 +521,18 @@ void App::readFields(uint32_t tick) {
     if (isReady(m_fieldsRead)) m_fields = m_fieldsRead.get();
     const std::string headless = headlessExe(m_project);
     const ScenarioDoc doc = ScenarioDoc::parse(m_scenario.text);
-    const std::string key = headless + "|" + doc.value("seed") + "|" + doc.value("scene") + "|" + std::to_string(tick);
+    const std::string key = headless + "|" + m_scenario.file + "|" + doc.value("seed") + "|" + doc.value("scene") + "|" + doc.value("inputs") + "|" + std::to_string(tick);
     if (key == m_fields.key || key == m_fieldsAsked || m_fieldsRead.valid()) return;
     if (headless.empty()) {
-        m_fields = {key, {}, {}, tr("the game isn't built")};
+        m_fields = {};
+        m_fields.key = key, m_fields.error = tr("the game isn't built");
         return;
     }
     m_fieldsAsked = key;
-    m_fieldsRead = std::async(std::launch::async, [key, args = fieldArgs(headless, doc, tick)] {
-        mkkit::RunOptions options;
-        options.stop = mkkit::StopMode::Kill;
-        options.timeoutSeconds = 60;
-        const mkkit::RunResult r = mkkit::runProgram(args, options);
-        Fields f{key, parseFields(r.output), {}, {}};
-        if (const size_t at = r.output.find("Build: version "); at != std::string::npos) f.build = r.output.substr(at + 7, r.output.find_first_of("\r\n", at) - at - 7);
-        if (f.list.empty()) f.error = r.output.substr(r.output.size() > 300 ? r.output.size() - 300 : 0);
+    m_fieldsRead = std::async(std::launch::async, [key, headless, doc, tick, project = m_project, folder = mkcontract::utf8Of(mkcontract::pathOf(m_scenario.file).parent_path())] {
+        Fields f;
+        static_cast<StateFields&>(f) = readStateFields(project, headless, doc, folder, tick);
+        f.key = key;
         return f;
     });
 }
@@ -550,8 +547,7 @@ void App::drawFieldPicker(ScenarioCheck& check, bool& changed) {
     if (!ImGui::BeginPopup("##fields")) return;
     const double at = std::strtod(check.when.c_str(), nullptr);
     const uint32_t tick = static_cast<uint32_t>(std::max(0.0, check.when.ends_with('s') ? std::round(at * m_project.tickRate) : at));
-    const bool recorded = !ScenarioDoc::parse(m_scenario.text).value("inputs").empty();
-    readFields(recorded ? 1 : std::max(1u, tick)); // a recording's players aren't in this run: only the names are of use then
+    readFields(tick);
     mkkit::searchField("##fieldsearch", tr("Search field"), m_fieldSearch, sizeof(m_fieldSearch), {.focus = ImGui::IsWindowAppearing()});
     if (m_fieldsRead.valid()) mkkit::spinner();
     else if (!m_fields.error.empty()) ImGui::TextWrapped("%s", trf("Cannot read the fields: %s", m_fields.error.c_str()).c_str());
@@ -561,14 +557,12 @@ void App::drawFieldPicker(ScenarioCheck& check, bool& changed) {
             ImGui::PushID(path.c_str());
             if (ImGui::Selectable(path.c_str())) {
                 check.path = path;
-                if (!recorded) check.value = value;
+                check.value = value;
                 changed = true;
                 ImGui::CloseCurrentPopup();
             }
-            if (!recorded) {
-                ImGui::SameLine(ImGui::GetContentRegionAvail().x * 0.62f);
-                ImGui::TextDisabled("%s", value.c_str());
-            }
+            ImGui::SameLine(ImGui::GetContentRegionAvail().x * 0.62f);
+            ImGui::TextDisabled("%s", value.c_str());
             ImGui::PopID();
         }
         ImGui::EndChild();

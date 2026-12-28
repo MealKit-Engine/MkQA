@@ -39,7 +39,7 @@ The game writes these files into its per-game user folder (`%LOCALAPPDATA%\<proj
   - **Not the same twice**: runs of one test (retries, repeats, soak) are compared tick by tick. The same input with another result is a failure, even when every check passes: in multiplayer it would be a desync.
   - **Random input**: every player holds random buttons, new ones every now and then. Fails when the game crashes, hangs or doesn't come out the same twice. The failing recording stays in `build/mkqa/random/`; the seed gives the same input again.
   - **Multiplayer test**: the engine's `tools/mp_test.ps1` for every combination of clients, lag, jitter and loss.
-- **A test**: its scene, seed, recording, ticks, tags and checks, edited in place with undo; **...** beside a field lists the game's state with its values at that tick. **Update Expected** rewrites the `==` values. **Builds** shows how it went in every build so far.
+- **A test**: its scene, seed, recording, ticks, tags and checks, edited in place with undo; **...** beside a field lists the game's state with its values at that tick, also of a recording. **Update Expected** rewrites the `==` values. **Builds** shows how it went in every build so far.
 - **Checklists**: what people check by hand, with who found what in which build.
 - **Build History**: what broke, was fixed or got slower in the last build, and every test over the builds. **Export Build History...** writes it as one HTML page.
 
@@ -96,8 +96,16 @@ Without a window:
 ```
 MkQA --list                          the reports, with each crash's place, how often it came and its status
 MkQA --show <report>                 one report with its call stack
+     --files <folder>                also its screenshot.png, log.txt and replay.rec, there
+MkQA --open <report>                 Open in Editor
 MkQA --issue <report>                title, text and address of a GitHub issue; sends nothing
 MkQA --make-scenario <report>        Save as Scenario
+MkQA --fields                        the state's fields a check can name, with their values
+     --file tests/<name>.scenario    of that scenario's run: its bot or its recording, scene and seed (else --scene, --seed)
+     --tick <N or 2.5s>              after that tick (default 1)
+MkQA --write <name>.scenario --from <text file> --project <folder> [--base <text file>] [--dry-run]
+                                     tests/<name>.scenario gets that text when the engine could read it (MealKit-Contract,
+                                     "Writing asset files"); --undo-write <name>.scenario takes the last one back
 MkQA --run-tests [...]               exit code 1 on a failure
      --test a,b  --tag smoke,-slow  --suite quick          which ones (--test: a part of the name)
      --jobs N  --retry N  --fail-on-flaky  --repeat N  --soak 10m  --timeout <seconds>   (600 s for a scenario)
