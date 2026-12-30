@@ -20,7 +20,7 @@ namespace {
 
 constexpr const char* kEditor = "MkEditor";
 constexpr const char* kSelf = "MkQA";
-constexpr const char* kFirstEngine = "0.9.76"; // whose editor has --check-files: an older one would open its window
+constexpr const char* kFirstEngine = "0.9.77"; // whose editor has --check-files: an older one would open its window
 constexpr unsigned kTimeout = 600;             // s, of one tool over all its files
 
 using Files = std::map<std::string, std::vector<mkcontract::Finding>>;
