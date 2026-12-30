@@ -93,6 +93,9 @@ void App::buildCommands(const std::string& userDir) {
     };
     const auto list = [this] { return m_listFocused; };
     using namespace mkkit::keys;
+    m_shell.help = {.page = "manual/game_code.html", .section = "tests-in-mkqa",
+                    .panels = {{"Reports", "manual/multiplayer.html#reports-as-a-team"}, {"Detail", "manual/multiplayer.html#reports-as-a-team"}},
+                    .about = "MkQA " MKQA_VERSION};
     m_shell.setup(&tr, userDir, iconFont, {
         {.name = trn("Reports"), .chord = ImGuiMod_Ctrl | ImGuiKey_1, .run = [this] { m_shell.dock.show("Reports"); },
          .section = trn("View")},
@@ -114,7 +117,7 @@ void App::buildCommands(const std::string& userDir) {
         {.name = trn("Show Report Folder"), .enabled = [this] { return !m_folder.empty(); }, .run = [this] { showFolder(); },
          .section = trn("File")},
         {.name = trn("Shared Report Folder..."), .enabled = project,
-         .run = [this] { pickFolder(&App::m_sharedPath, m_settings.sharedReports.empty() ? m_project.directory : m_settings.sharedReports); }, .section = trn("File")},
+         .run = [this] { m_pickShared.openFolder(window, m_settings.sharedReports.empty() ? m_project.directory : m_settings.sharedReports); }, .section = trn("File")},
         {.name = trn("Open in Editor"), .chord = ImGuiKey_Enter, .chord2 = ImGuiKey_KeypadEnter, .enabled = opens,
          .run = [this] { openInEditor(*selectedReport()); }, .section = trn("Edit"), .keysApply = list},
         {.name = trn("Open at Tick"), .enabled = [this, opens] { return opens() && m_opensAtTick && m_openTickOf == selectedReport()->entry.path; },
@@ -125,7 +128,7 @@ void App::buildCommands(const std::string& userDir) {
         {.name = trn("Attach File..."), .enabled = report,
          .run = [this] {
              m_attachTo = selectedReport()->entry.path;
-             pickFile(&App::m_attachPath);
+             m_attach.openFiles(window, {});
          },
          .section = trn("Edit")},
         {.name = trn("Send to Shared Folder"),
@@ -238,34 +241,6 @@ void App::init(const std::string& project, const std::string& select, const std:
     if (m_file) refresh();
 }
 
-void App::pickFile(std::string App::* result) {
-    struct Ask {
-        App* app;
-        std::string App::* result;
-    };
-    SDL_ShowOpenFileDialog(
-        [](void* user, const char* const* list, int) {
-            const std::unique_ptr<Ask> ask(static_cast<Ask*>(user));
-            std::lock_guard<std::mutex> lock(ask->app->m_dialogMutex);
-            if (list && list[0]) ask->app->*(ask->result) = list[0];
-        },
-        new Ask{this, result}, window, nullptr, 0, nullptr, false);
-}
-
-void App::pickFolder(std::string App::* result, const std::string& start) {
-    struct Ask {
-        App* app;
-        std::string App::* result;
-    };
-    SDL_ShowOpenFolderDialog(
-        [](void* user, const char* const* list, int) {
-            const std::unique_ptr<Ask> ask(static_cast<Ask*>(user));
-            std::lock_guard<std::mutex> lock(ask->app->m_dialogMutex);
-            if (list && list[0]) ask->app->*(ask->result) = list[0];
-        },
-        new Ask{this, result}, window, start.empty() ? nullptr : start.c_str(), false);
-}
-
 void App::shutdown() {
     stopRuns();
     m_icons.clear();
@@ -278,7 +253,7 @@ std::string App::title() const {
     return m_project.valid ? "MkQA - " + (m_project.name.empty() ? std::string("MealKitGame") : m_project.name) : "MkQA";
 }
 
-void App::browse() { pickFolder(&App::m_dialogResult, m_project.valid ? m_project.directory : std::string()); }
+void App::browse() { m_openProject.openFolder(window, m_project.valid ? m_project.directory : std::string()); }
 
 void App::takePick(mkkit::ProjectPick pick) {
     if (pick == mkkit::ProjectPick::Browse) browse();
@@ -339,30 +314,24 @@ void App::showCrash(const std::string& report) { mkkit::crashNotice(m_notices, "
 void App::setStatus(const std::string& text, bool error) { m_notices.add(text, error); }
 
 void App::frame(double dt) {
-    std::string picked, exported, history, attached, shared;
-    {
-        std::lock_guard<std::mutex> lock(m_dialogMutex);
-        picked.swap(m_dialogResult);
-        exported.swap(m_exportPath);
-        history.swap(m_historyPath);
-        attached.swap(m_attachPath);
-        shared.swap(m_sharedPath);
-    }
-    if (!history.empty()) writeHistory(history);
-    if (!attached.empty()) {
+    for (mkkit::FileDialog* dialog : {&m_openProject, &m_pickShared, &m_attach, &m_saveResults, &m_saveHistory})
+        if (const std::string problem = dialog->takeProblem(); !problem.empty()) setStatus(problem, true);
+    std::string file;
+    if (m_saveHistory.take(file)) writeHistory(file);
+    if (m_attach.take(file)) {
         std::string error;
         const auto it = m_byPath.find(m_attachTo);
-        if (it == m_byPath.end() || !attachFile(m_reports[it->second].entry, attached, error))
-            setStatus(trf("Cannot attach %s: %s", attached.c_str(), error.c_str()), true);
+        if (it == m_byPath.end() || !attachFile(m_reports[it->second].entry, file, error))
+            setStatus(trf("Cannot attach %s: %s", file.c_str(), error.c_str()), true);
     }
-    if (!shared.empty() && m_project.valid) {
-        if (!setSharedReports(m_project, shared)) setStatus(trf("Cannot write %s", qaFolder(m_project).c_str()), true);
+    if (m_pickShared.take(file) && m_project.valid) {
+        if (!setSharedReports(m_project, file)) setStatus(trf("Cannot write %s", qaFolder(m_project).c_str()), true);
         m_settings = readQaSettings(m_project);
         m_sinceShared = 1e9;
         refresh();
     }
-    if (!exported.empty()) writeResults(exported);
-    if (!picked.empty()) useProject(picked);
+    if (m_saveResults.take(file)) writeResults(file);
+    if (m_openProject.take(file)) useProject(file);
     m_sinceScan += dt;
     if (m_sinceScan >= kScanSeconds && (m_project.valid || m_file)) {
         refresh();
@@ -459,8 +428,11 @@ void App::drawMenu() {
         ImGui::Separator();
         c.menuItem("Maximize Panel", m_shell.dock.maximized());
         c.menuItem("Reset layout");
+        ImGui::Separator();
+        m_shell.viewItems();
         ImGui::EndMenu();
     }
+    m_shell.helpMenu();
     if (m_project.valid) takePick(m_picker.menu(m_info, ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.x));
     drawLanguageButton();
     ImGui::EndMainMenuBar();

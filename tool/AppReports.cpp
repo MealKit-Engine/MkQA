@@ -600,7 +600,7 @@ void App::drawTriage(const Report& r) {
     form::label(tr("Files"), tr("A picture, a video or a save that belongs to the report"));
     if (iconButton(kIconAttach, tr("Attach File..."), tr("Copies a file beside the report"))) {
         m_attachTo = r.entry.path;
-        pickFile(&App::m_attachPath);
+        m_attach.openFiles(window, {});
     }
     if (m_edit.filesRead < 0.0 || ImGui::GetTime() - m_edit.filesRead > 1.0) m_edit.files = attachedFiles(r.entry), m_edit.filesRead = ImGui::GetTime();
     for (const std::string& file : m_edit.files) {

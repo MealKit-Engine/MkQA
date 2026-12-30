@@ -286,29 +286,9 @@ bool App::hasResults() const {
     return m_runner.left() == 0 && std::any_of(m_results.begin(), m_results.end(), [](const auto& r) { return r.second.ended(); });
 }
 
-void App::exportResults() {
-    static const SDL_DialogFileFilter filters[] = {{"JUnit XML", "xml"}};
-    const std::string name = mkcontract::joinPath(m_project.directory, "test-results.xml");
-    SDL_ShowSaveFileDialog(
-        [](void* user, const char* const* list, int) {
-            App* app = static_cast<App*>(user);
-            std::lock_guard<std::mutex> lock(app->m_dialogMutex);
-            if (list && list[0]) app->m_exportPath = list[0];
-        },
-        this, window, filters, 1, name.c_str());
-}
+void App::exportResults() { m_saveResults.saveFile(window, {{"JUnit XML", "xml"}}, mkcontract::joinPath(m_project.directory, "test-results.xml")); }
 
-void App::exportHistory() {
-    static const SDL_DialogFileFilter filters[] = {{"HTML", "html"}};
-    const std::string name = mkcontract::joinPath(m_project.directory, "test-history.html");
-    SDL_ShowSaveFileDialog(
-        [](void* user, const char* const* list, int) {
-            App* app = static_cast<App*>(user);
-            std::lock_guard<std::mutex> lock(app->m_dialogMutex);
-            if (list && list[0]) app->m_historyPath = list[0];
-        },
-        this, window, filters, 1, name.c_str());
-}
+void App::exportHistory() { m_saveHistory.saveFile(window, {{"HTML", "html"}}, mkcontract::joinPath(m_project.directory, "test-history.html")); }
 
 void App::writeResults(std::string path) {
     if (!mkcontract::pathOf(path).has_extension()) path += ".xml";

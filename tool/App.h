@@ -8,6 +8,7 @@
 #include "mkqa/Runner.h"
 #include "mkqa/Triage.h"
 
+#include <mkkit/FileDialog.h>
 #include <mkkit/ProjectIcons.h>
 #include <mkkit/Projects.h>
 #include <mkkit/Shell.h>
@@ -154,13 +155,8 @@ private:
     mkkit::ProjectPicker m_picker;
     mkkit::ProjectIcons m_icons;
     bool m_remember = false; // opened projects join the suite's recent list (not in a --frames run)
-    std::mutex m_dialogMutex; // the folder dialog answers on any thread
-    std::string m_dialogResult;
-    std::string m_exportPath, m_historyPath; // from the save dialogs
-    std::string m_attachPath, m_sharedPath;  // from the file and folder dialogs
+    mkkit::FileDialog m_openProject, m_pickShared, m_attach, m_saveResults, m_saveHistory;
     std::string m_attachTo;                  // the report the file is for
-    void pickFile(std::string App::* result); // a file dialog
-    void pickFolder(std::string App::* result, const std::string& start);
     std::string m_folder; // game folder of m_project
     std::vector<Report> m_reports;
     std::string m_listKey; // file names + sizes at the last refresh (rescanned when it changes)
