@@ -16,6 +16,8 @@ struct Cli {
     bool fields = false;
     std::string tick; // with fields: "300", "2.5s"
     mkcontract::WriteJob write; // of tests/*.scenario
+    bool check = false, checkAll = false; // every file of the project; checkAll: also print the good ones
+    std::vector<std::string> toolPaths;   // with check: folders with tools, before the installed ones
     bool list = false, runTests = false, history = false;
     // Which tests
     std::vector<std::string> names, tags;
@@ -34,7 +36,7 @@ struct Cli {
     bool failOnFlaky = false, noResults = false;
 
     bool take(int& i, int argc, char** argv);
-    bool wanted() const { return list || runTests || history || !show.empty() || !issue.empty() || !makeScenario.empty() || !open.empty() || fields || write.asked(); }
+    bool wanted() const { return check || list || runTests || history || !show.empty() || !issue.empty() || !makeScenario.empty() || !open.empty() || fields || write.asked(); }
     int run(); // the exit code
 };
 

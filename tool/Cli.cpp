@@ -1,6 +1,7 @@
 #include "Cli.h"
 
 #include "mkqa/History.h"
+#include "mkqa/ProjectCheck.h"
 #include "mkqa/Reports.h"
 #include "mkqa/Runner.h"
 #include "mkqa/Tests.h"
@@ -384,6 +385,14 @@ int writeScenario(const Cli& cli) {
     return mkcontract::runWrite(job, {{".scenario"}, [&](const std::string& text) { return writeFindings(project, job.file, text); }, "tests"});
 }
 
+int printCheck(const Cli& cli) {
+    Project project;
+    if (!openProject(cli.project, project)) return 1;
+    const ProjectCheck check = checkProject(project, cli.toolPaths);
+    std::printf("%s", checkText(check, cli.checkAll).c_str());
+    return check.passed() ? 0 : 1;
+}
+
 int showReport(const Cli& cli, bool issue) {
     Project project;
     Report report;
@@ -458,7 +467,7 @@ bool Cli::take(int& i, int argc, char** argv) {
     const std::string a = argv[i];
     const auto flag = [&](const char* name, bool& out) { return a == name ? (out = true) : false; };
     if (flag("--list", list) || flag("--run-tests", runTests) || flag("--history", history) || flag("--mp-test", mpTest) || flag("--fail-on-flaky", failOnFlaky) ||
-        flag("--no-results", noResults) || flag("--fields", fields) || write.take(i, argc, argv))
+        flag("--no-results", noResults) || flag("--fields", fields) || flag("--check", check) || (a == "--check-all" && (check = checkAll = true)) || write.take(i, argc, argv))
         return true;
     if (i + 1 >= argc) return false;
     const std::string v = argv[i + 1];
@@ -469,6 +478,7 @@ bool Cli::take(int& i, int argc, char** argv) {
     if (a == "--project") project = v;
     else if (a == "--file") file = v;
     else if (a == "--show") show = v;
+    else if (a == "--tool-path") toolPaths.push_back(v);
     else if (a == "--files") files = v;
     else if (a == "--open") open = v;
     else if (a == "--tick") tick = v;
@@ -502,6 +512,7 @@ bool Cli::take(int& i, int argc, char** argv) {
 int Cli::run() {
     if (write.asked()) return writeScenario(*this);
     if (project.empty() && !file.empty()) project = projectAbove(file);
+    if (check) return printCheck(*this);
     if (fields) return printFields(*this);
     if (!open.empty()) return openReport(*this);
     if (list) return printList(*this);

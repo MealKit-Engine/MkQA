@@ -6,3 +6,4 @@ version @MKQA_VERSION@
 protocol 1
 opens .rec
 writes .scenario
+checks 1

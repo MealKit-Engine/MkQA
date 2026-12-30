@@ -106,6 +106,10 @@ MkQA --fields                        the state's fields a check can name, with t
 MkQA --write <name>.scenario --from <text file> --project <folder> [--base <text file>] [--dry-run]
                                      tests/<name>.scenario gets that text when the engine could read it (MealKit-Contract,
                                      "Writing asset files"); --undo-write <name>.scenario takes the last one back
+MkQA --check --project <folder>      every file of the project: what is wrong whatever the format, then what each installed tool finds in
+                                     its own (MealKit-Contract, docs/FORMATS.md). Exit code 1 on an error. What couldn't be checked is said
+     --tool-path <folder>            looks for tools there first (can be repeated)
+     --check-all                     also names the files nothing is wrong with
 MkQA --run-tests [...]               exit code 1 on a failure
      --test a,b  --tag smoke,-slow  --suite quick          which ones (--test: a part of the name)
      --jobs N  --retry N  --fail-on-flaky  --repeat N  --soak 10m  --timeout <seconds>   (600 s for a scenario)
