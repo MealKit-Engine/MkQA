@@ -70,7 +70,7 @@ void warnOldBuild(const Project& project, const std::string& exe) {
 }
 
 std::vector<Entry> allEntries(const Project& project, const QaSettings& settings) {
-    std::vector<Entry> own = listEntries(gameFolder(project.name));
+    std::vector<Entry> own = listEntries(gameFolder(project.name), project.directory);
     return settings.sharedReports.empty() ? own : mergeEntries(std::move(own), listShared(settings.sharedReports), userAtPc());
 }
 
@@ -150,13 +150,25 @@ int runTests(const Cli& cli) {
         TestResult& r = done[task.id];
         r.id = task.id, r.file = task.file, r.state = TestState::Failed, r.failures = {error};
     };
+    // Performance and picture tests need a screen and time: they run when somebody asks for them, by an option, a tag or a name
+    const auto asked = [&](const char* kind) {
+        const auto is = [&](const std::string& s) { return s.rfind(kind, 0) == 0; };
+        return std::any_of(tags.begin(), tags.end(), is) || std::any_of(cli.names.begin(), cli.names.end(), is);
+    };
+    const bool performance = cli.performance || asked("performance"), pictures = cli.pictures || asked("picture");
+    std::vector<std::string> problems;
+    if (performance) readPerfTests(project, &problems);
+    if (pictures) readShots(project, &problems);
+    for (const std::string& p : problems) std::printf("warning: %s\n", p.c_str());
+    const std::string folder = cli.results.empty() ? resultsFolder(project, settings) : cli.results;
+    const std::vector<BuildRecord> before = performance ? readResults(folder) : std::vector<BuildRecord>();
     RunTask task;
     std::string error;
-    for (const TestItem& item : testItems(listScenarios(project)))
-        if (tagsMatch(item.tags, tags) && named(item.id)) {
-            const bool ok = scenarioTask(project, headless, item, run, task, error);
-            add(ok, task, error);
-        }
+    for (const TestItem& item : projectTests(project)) {
+        if ((item.kind == TestKind::Performance && !performance) || (item.kind == TestKind::Picture && !pictures) || !tagsMatch(item.tags, tags) || !named(item.id)) continue;
+        const bool ok = itemTask(project, item, before, run, task, error);
+        add(ok, task, error);
+    }
     for (unsigned i = 0; i < cli.random; ++i) {
         RandomInput input{cli.seed + i, cli.players, cli.ticks ? cli.ticks : 1800, cli.scene};
         if (!named(randomName(input))) continue;
@@ -186,6 +198,11 @@ int runTests(const Cli& cli) {
             std::printf("%s ", r.state == TestState::Flaky ? "FLAKY" : ok ? "ok  " : "FAIL");
             if (r.file.empty() && r.runs == 1) std::printf("%s %s", r.id.c_str(), ok ? mpTestResult(r.output, 0, 0, 0).line.c_str() : "");
             else if (r.file.empty()) std::printf("%s", r.id.c_str());
+            else if (!r.perf.values.empty()) {
+                std::printf("%s", r.id.c_str());
+                for (const auto& [key, value] : r.perf.values)
+                    if (const PerfMetric* m = perfMetric(key)) std::printf(" %s=%.*f", m->key, m->digits, value);
+            } else if (r.checks == 0) std::printf("%s", r.id.c_str());
             else if (r.id == mkcontract::utf8Of(mkcontract::pathOf(r.file).stem())) std::printf("%s checks=%u", r.file.c_str(), r.checks);
             else std::printf("%s checks=%u", r.id.c_str(), r.checks);
             if (r.runs > 1) std::printf(" runs=%u failed=%u", r.runs, r.failedRuns);
@@ -238,7 +255,6 @@ int runTests(const Cli& cli) {
     if (build.empty()) build = askBuild(headless); // only mp_test ran: its games write to files
     const BuildRecord mine = buildOf(build, headless);
     const bool ownFolder = !cli.results.empty() || !settings.results.empty();
-    const std::string folder = cli.results.empty() ? resultsFolder(project, settings) : cli.results;
     if (!cli.noResults && !keepResults(folder, mine, results, ownFolder ? 0 : kKeptBuilds, error)) {
         std::printf("Cannot keep the results: %s\n", error.c_str());
         code = 1;
@@ -249,7 +265,7 @@ int runTests(const Cli& cli) {
             std::printf("\nbuild %s:\n", builds[i].label().c_str());
             printChanges(builds, i);
         }
-    if (!cli.html.empty() && !writePage(cli.html, htmlReport(gameName(project), builds))) code = 1;
+    if (!cli.html.empty() && !writePage(cli.html, htmlReport(gameName(project), builds, readPerfTests(project)))) code = 1;
     std::fflush(stdout);
     return code;
 }
@@ -268,7 +284,7 @@ int printHistory(const Cli& cli) {
         std::printf("\nbuild %s:\n", builds.back().label().c_str());
         printChanges(builds, builds.size() - 1);
     }
-    return cli.html.empty() || writePage(cli.html, htmlReport(gameName(project), builds)) ? 0 : 1;
+    return cli.html.empty() || writePage(cli.html, htmlReport(gameName(project), builds, readPerfTests(project))) ? 0 : 1;
 }
 
 int makeScenario(const Cli& cli) {
@@ -293,11 +309,47 @@ int makeScenario(const Cli& cli) {
     return 1;
 }
 
+// --approve, --accept-performance: what the last run gave is what the next ones are compared with
+int takeAsRight(const Cli& cli) {
+    Project project;
+    if (!openProject(cli.project, project)) return 1;
+    const std::string results = cli.results.empty() ? resultsFolder(project, readQaSettings(project)) : cli.results;
+    int code = 0;
+    const std::vector<TestItem> items = projectTests(project);
+    const auto take = [&](TestKind kind, const std::vector<std::string>& names, const char* prefix) {
+        std::string error;
+        for (const std::string& name : names) {
+            bool found = false;
+            for (const TestItem& i : items) {
+                const bool all = name == "all" && (kind == TestKind::Performance || mkcontract::pathExists(shotPicture(project, i.id)));
+                if (i.kind != kind || !(all || i.id == name || (i.name == name && i.backend.empty()))) continue;
+                found = true;
+                const bool ok = kind == TestKind::Picture ? approvePicture(project, i.id, i.name, error) : acceptPerf(results, i.id, error);
+                if (ok) std::printf("%s %s\n", kind == TestKind::Picture ? "approved" : "accepted", (kind == TestKind::Picture ? approvedPicture(project, i.name) : i.id).c_str());
+                else std::printf("Cannot take %s: %s\n", i.id.c_str(), error.c_str()), code = 1;
+            }
+            if (!found) std::printf("No %s test %s\n", prefix, name.c_str()), code = 1;
+        }
+    };
+    take(TestKind::Picture, cli.approve, "picture");
+    take(TestKind::Performance, cli.accept, "performance");
+    return code;
+}
+
 // --show --files: what is in the report, as files a program can look at
 int writeParts(const Report& report, const std::string& folder) {
     std::vector<ZipEntry> parts;
     std::string error;
     bool repacked = false;
+    if (report.entry.kind == Kind::Desync) {
+        for (const std::string& part : report.entry.parts) {
+            std::string text;
+            const std::string path = mkcontract::joinPath(folder, mkcontract::utf8Of(mkcontract::pathOf(part).filename()));
+            if (!mkcontract::readFile(part, text) || !writePage(path, text)) return 1;
+            std::printf("wrote: %s\n", path.c_str());
+        }
+        return 0;
+    }
     if (report.entry.kind != Kind::Replay && !readReportFiles(report.entry.path, parts, repacked, error)) {
         std::printf("Cannot read %s: %s\n", report.entry.name.c_str(), error.c_str());
         return 1;
@@ -318,10 +370,26 @@ int openReport(const Cli& cli) {
     if (!openProject(cli.project, project) || !findReport(project, readQaSettings(project), cli.open, report)) return 1;
     std::string file, error;
     const std::string editor = editorExe(project.engine);
-    if (!report.recording.valid) error = "it has no input recording (made outside a match)";
+    uint32_t tick = 0;
+    if (!cli.tick.empty()) {
+        if (!isTime(cli.tick)) return std::printf("--tick %s: a tick (300) or a time (2.5s)\n", cli.tick.c_str()), 1;
+        tick = std::max(1u, tickOf(cli.tick, project.tickRate));
+    }
+    if (report.entry.kind == Kind::Desync) { // the recording of that match
+        if (!tick) tick = static_cast<uint32_t>(std::strtoul(report.value("tick").c_str(), nullptr, 10));
+        std::vector<Report> all;
+        for (const Entry& e : allEntries(project, readQaSettings(project)))
+            if (e.kind != Kind::Desync) loadReport(e, all.emplace_back());
+        const size_t found = recordingOf(all, report);
+        if (found != std::string::npos) report = std::move(all[found]);
+    }
+    if (tick && !opensAtTick(project)) error = "opening at a tick needs engine 0.9.75 or newer";
+    else if (report.entry.kind == Kind::Desync) error = "there is no recording of that match";
+    else if (tick && report.recording.valid && tick > report.recording.ticks) error = "the recording has only " + std::to_string(report.recording.ticks) + " ticks";
+    else if (!report.recording.valid) error = "it has no input recording (made outside a match)";
     else if (editor.empty()) error = "the editor isn't built in " + project.engine;
     else if (editorFile(report, file, error)) {
-        const std::vector<std::string> args = editorReplayArgs(editor, project, file);
+        const std::vector<std::string> args = editorReplayArgs(editor, project, file, tick);
         std::vector<const char*> argv;
         for (const std::string& a : args) argv.push_back(a.c_str());
         argv.push_back(nullptr);
@@ -450,6 +518,7 @@ int printList(const Cli& cli) {
         if (r.recording.valid) std::printf(" players %u ticks %u", r.recording.players, r.recording.ticks);
         if (!r.value("tick").empty()) std::printf(" tick %s", r.value("tick").c_str());
         if (!r.value("note").empty()) std::printf(" note \"%s\"", r.value("note").c_str());
+        if (!r.desyncSite.empty()) std::printf(" differs \"%s\"", r.desyncSite.c_str());
         if (!r.crashSite.empty()) std::printf(" crash \"%s\" same %zu", r.crashSite.c_str(), sameCrash(reports, i).size());
         const GroupTriage group = groupTriage(reports, triage, i);
         const Triage& t = triage[group.from];
@@ -467,7 +536,8 @@ bool Cli::take(int& i, int argc, char** argv) {
     const std::string a = argv[i];
     const auto flag = [&](const char* name, bool& out) { return a == name ? (out = true) : false; };
     if (flag("--list", list) || flag("--run-tests", runTests) || flag("--history", history) || flag("--mp-test", mpTest) || flag("--fail-on-flaky", failOnFlaky) ||
-        flag("--no-results", noResults) || flag("--fields", fields) || flag("--check", check) || (a == "--check-all" && (check = checkAll = true)) || write.take(i, argc, argv))
+        flag("--no-results", noResults) || flag("--fields", fields) || flag("--performance", performance) || flag("--pictures", pictures) ||
+        flag("--check", check) || (a == "--check-all" && (check = checkAll = true)) || write.take(i, argc, argv))
         return true;
     if (i + 1 >= argc) return false;
     const std::string v = argv[i + 1];
@@ -490,6 +560,8 @@ bool Cli::take(int& i, int argc, char** argv) {
     else if (a == "--timeout") timeout = number();
     else if (a == "--test") append(names);
     else if (a == "--tag") append(tags);
+    else if (a == "--approve") append(approve);
+    else if (a == "--accept-performance") append(accept);
     else if (a == "--suite") suite = v;
     else if (a == "--jobs") jobs = static_cast<int>(number());
     else if (a == "--retry") retry = static_cast<int>(number());
@@ -516,6 +588,7 @@ int Cli::run() {
     if (fields) return printFields(*this);
     if (!open.empty()) return openReport(*this);
     if (list) return printList(*this);
+    if (!approve.empty() || !accept.empty()) return takeAsRight(*this);
     if (runTests) return mkqa::tool::runTests(*this);
     if (history) return printHistory(*this);
     if (!show.empty()) return showReport(*this, false);

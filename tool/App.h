@@ -8,6 +8,7 @@
 #include "mkqa/Runner.h"
 #include "mkqa/Triage.h"
 
+#include <mkkit/FileDialog.h>
 #include <mkkit/ProjectIcons.h>
 #include <mkkit/Projects.h>
 #include <mkkit/Shell.h>
@@ -41,7 +42,7 @@ public:
     void finishLoading(); // waits for the list and the reports being read (--command, --frames)
     mkkit::Shell& shell() { return m_shell; } // command line --command, --palette
     void showCrash(const std::string& report); // of MkQA itself, the last time it ran (mkkit/CrashNotice.h)
-    void showTests() { m_selectTests = true; } // --tests
+    void showTests(const std::string& id) { m_selectTests = true, m_testSelected = id; } // --tests, with --select a test
     bool wantsQuit() const { return m_quit; }  // the "Quit" command
     void frame(double dt);
     void shutdown();
@@ -96,7 +97,10 @@ private:
     void drawDeletePopup();
     void drawIssuePopup();
     void startIssue(const Report& report);
-    void openInEditor(const Report& report);
+    void openInEditor(const Report& report, uint32_t tick = 0); // of a desync: the recording of its match
+    const Report* playable(const Report& report) const; // the report whose recording that is, nullptr when there is none
+    void drawOpenAtTick(const Report& report);
+    void drawDesync(const Report& report);
     void openDump(const Report& report);
     void share(const Report& report);
 
@@ -110,6 +114,14 @@ private:
     void drawChecks(const TestItem& item);
     void drawFieldPicker(ScenarioCheck& check, bool& changed);
     void drawTestHistory(const std::string& id);
+    // The other two kinds of tests (AppTestKinds.cpp)
+    void drawPerformance(const TestItem& item);
+    void drawPicture(const TestItem& item);
+    void drawNewTest(); // the button and its popup
+    void acceptNumbers(const TestItem& item);
+    void approvePictures(const std::vector<TestItem>& items);
+    std::vector<TestItem> unapproved() const; // the shown picture tests whose last run drew something else than the approved picture
+    void dropPictures();
     void drawChecklistsPanel();
     void drawHistoryPanel();
     void refreshTests(); // the scenarios, their tags and the checklists
@@ -143,13 +155,8 @@ private:
     mkkit::ProjectPicker m_picker;
     mkkit::ProjectIcons m_icons;
     bool m_remember = false; // opened projects join the suite's recent list (not in a --frames run)
-    std::mutex m_dialogMutex; // the folder dialog answers on any thread
-    std::string m_dialogResult;
-    std::string m_exportPath, m_historyPath; // from the save dialogs
-    std::string m_attachPath, m_sharedPath;  // from the file and folder dialogs
+    mkkit::FileDialog m_openProject, m_pickShared, m_attach, m_saveResults, m_saveHistory;
     std::string m_attachTo;                  // the report the file is for
-    void pickFile(std::string App::* result); // a file dialog
-    void pickFolder(std::string App::* result, const std::string& start);
     std::string m_folder; // game folder of m_project
     std::vector<Report> m_reports;
     std::string m_listKey; // file names + sizes at the last refresh (rescanned when it changes)
@@ -184,7 +191,11 @@ private:
     int m_selected = -1;
     std::string m_selectName;
 
-    bool m_showBug = true, m_showCrash = true, m_showReplay = true;
+    bool m_showBug = true, m_showCrash = true, m_showReplay = true, m_showDesync = true;
+    bool m_opensAtTick = false; // the engine's editor can
+    int m_openTick = 0;         // of the picked report
+    std::string m_openTickOf;   // that report's path
+    char m_desyncFilter[128] = {};
     bool m_showDone = true;     // reports that are fixed or closed
     bool m_groupCrashes = true; // a crash that came several times is one row, its newest report
     char m_search[128] = {};
@@ -224,6 +235,26 @@ private:
     std::future<Fields> m_fieldsRead;
     std::string m_fieldsAsked;
     char m_fieldSearch[128] = {};
+    std::vector<PerfTest> m_perfTests; // of qa/performance.txt
+    std::vector<Shot> m_shots;         // of tests/golden/shots.txt
+    std::vector<std::string> m_testProblems; // lines of the two that can't be read
+    struct PictureView {
+        std::string id;
+        long long stamp = 0; // of its files, to see that they changed
+        double looked = -1.0;
+        struct Layer {
+            SDL_Texture* texture = nullptr;
+            float width = 0.0f, height = 0.0f;
+        } approved, drawn, difference;
+        int mode = 0; // side by side, slider, difference
+        float split = 0.5f;
+    } m_view;
+    struct NewTest {
+        int kind = 0; // the game at a tick, its menus, a scene, performance
+        std::string name, scene, when = "2s", press, camera = "0 3 -8 0 0";
+        int frame = 120;
+        std::string error;
+    } m_new;
     std::vector<BuildRecord> m_builds; // the results kept so far
     std::map<std::string, TestChange> m_changes; // of the newest build of this system
     std::vector<Checklist> m_checklists;

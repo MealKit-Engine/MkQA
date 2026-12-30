@@ -21,7 +21,7 @@ std::string buildRoot(const Project& project);
 std::string builtFile(const std::string& root, const std::string& config, const std::string& relative);
 // bin/<name>_headless[.exe] and bin/<name>[.exe] of the build root's Release tree ("" if not built)
 std::string headlessExe(const Project& project);
-std::string gameExe(const Project& project);
+std::string gameExe(const Project& project, const std::string& backend = {}); // "vulkan": of the Vulkan tree, "" when it isn't built
 
 // A source file of the game or of its engine that changed after exe was built ("" if none): the tests would run the old code. Compared with
 // the build tree's .ninja_log, which every build rewrites, so a build clears it even when the exe didn't have to be linked again. A build that

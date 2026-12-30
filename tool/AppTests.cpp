@@ -102,6 +102,15 @@ std::vector<uint32_t> wholeNumbers(const std::string& text) {
 
 } // namespace
 
+const char* testKindLabel(TestKind kind) {
+    switch (kind) {
+    case TestKind::Scenario: return tr("Scenario");
+    case TestKind::Performance: return tr("Performance test");
+    case TestKind::Picture: return tr("Picture test");
+    }
+    return "?";
+}
+
 const TestItem* App::selectedTest() const {
     const auto it = std::find_if(m_items.begin(), m_items.end(), [this](const TestItem& i) { return i.id == m_testSelected; });
     return it == m_items.end() ? nullptr : &*it;
@@ -126,14 +135,19 @@ void App::refreshTests() {
     }
     const std::vector<std::string> files = listScenarios(m_project);
     std::string key;
-    for (const std::string& f : files) {
+    std::vector<std::string> watched = files;
+    watched.push_back(perfFile(m_project)), watched.push_back(shotsFile(m_project));
+    for (const std::string& f : watched) {
         std::error_code ec;
         key += f + "|" + std::to_string(static_cast<long long>(std::filesystem::last_write_time(mkcontract::pathOf(f), ec).time_since_epoch().count())) + "\n"; // 128 bits on macOS
     }
     m_checklists = readChecklists(m_project);
     if (key == m_itemsKey) return;
     m_itemsKey = key;
-    m_items = testItems(files);
+    m_items = projectTests(m_project);
+    m_testProblems.clear();
+    m_perfTests = readPerfTests(m_project, &m_testProblems);
+    m_shots = readShots(m_project, &m_testProblems);
     m_settings = readQaSettings(m_project); // the suites
 }
 
@@ -172,7 +186,7 @@ void App::run(const std::vector<TestItem>& items) {
     for (const TestItem& item : items) {
         std::string error;
         RunTask task;
-        if (scenarioTask(m_project, headless, item, settings, task, error)) {
+        if (itemTask(m_project, item, m_builds, settings, task, error)) {
             tasks.push_back(std::move(task));
             continue;
         }
@@ -272,29 +286,9 @@ bool App::hasResults() const {
     return m_runner.left() == 0 && std::any_of(m_results.begin(), m_results.end(), [](const auto& r) { return r.second.ended(); });
 }
 
-void App::exportResults() {
-    static const SDL_DialogFileFilter filters[] = {{"JUnit XML", "xml"}};
-    const std::string name = mkcontract::joinPath(m_project.directory, "test-results.xml");
-    SDL_ShowSaveFileDialog(
-        [](void* user, const char* const* list, int) {
-            App* app = static_cast<App*>(user);
-            std::lock_guard<std::mutex> lock(app->m_dialogMutex);
-            if (list && list[0]) app->m_exportPath = list[0];
-        },
-        this, window, filters, 1, name.c_str());
-}
+void App::exportResults() { m_saveResults.saveFile(window, {{"JUnit XML", "xml"}}, mkcontract::joinPath(m_project.directory, "test-results.xml")); }
 
-void App::exportHistory() {
-    static const SDL_DialogFileFilter filters[] = {{"HTML", "html"}};
-    const std::string name = mkcontract::joinPath(m_project.directory, "test-history.html");
-    SDL_ShowSaveFileDialog(
-        [](void* user, const char* const* list, int) {
-            App* app = static_cast<App*>(user);
-            std::lock_guard<std::mutex> lock(app->m_dialogMutex);
-            if (list && list[0]) app->m_historyPath = list[0];
-        },
-        this, window, filters, 1, name.c_str());
-}
+void App::exportHistory() { m_saveHistory.saveFile(window, {{"HTML", "html"}}, mkcontract::joinPath(m_project.directory, "test-history.html")); }
 
 void App::writeResults(std::string path) {
     if (!mkcontract::pathOf(path).has_extension()) path += ".xml";
@@ -313,7 +307,7 @@ void App::writeResults(std::string path) {
 
 void App::writeHistory(std::string path) {
     if (!mkcontract::pathOf(path).has_extension()) path += ".html";
-    if (mkcontract::writeFile(path, htmlReport(m_project.name.empty() ? "MealKitGame" : m_project.name, m_builds))) {
+    if (mkcontract::writeFile(path, htmlReport(m_project.name.empty() ? "MealKitGame" : m_project.name, m_builds, readPerfTests(m_project)))) {
         setStatus(trf("Saved the results to %s", path.c_str()), false);
         SDL_OpenURL(("file:///" + path).c_str());
     } else setStatus(trf("Cannot write %s", path.c_str()), true);
@@ -374,6 +368,8 @@ void App::drawTests() {
     ImGui::SameLine();
     drawRunSettings();
     ImGui::SameLine();
+    drawNewTest();
+    ImGui::SameLine();
     ImGui::BeginDisabled(!hasResults());
     if (iconButton(kIconSave, tr("Export Results..."), tr("Writes the results as a JUnit XML file, which CI services and test tools read"))) exportResults();
     ImGui::EndDisabled();
@@ -389,6 +385,12 @@ void App::drawTests() {
         const std::string file = changed.empty() || *changed.begin() == ".." ? m_changedSource : mkcontract::utf8Of(changed);
         ImGui::PushStyleColor(ImGuiCol_Text, mkkit::warning());
         ImGui::TextWrapped("%s", trf("The build is older than the code (%s changed): the tests run the old game. Build it again.", file.c_str()).c_str());
+        ImGui::PopStyleColor();
+    }
+
+    for (const std::string& p : m_testProblems) {
+        ImGui::PushStyleColor(ImGuiCol_Text, mkkit::warning());
+        ImGui::TextWrapped("%s", trf("Cannot read %s", p.c_str()).c_str());
         ImGui::PopStyleColor();
     }
 
@@ -418,7 +420,7 @@ void App::drawTests() {
     const float height = std::max(ImGui::GetContentRegionAvail().y - below - ImGui::GetStyle().ItemSpacing.y, ImGui::GetFrameHeight() * 4.0f);
     ImGui::BeginChild("##scenarios", ImVec2(0, height));
     if (m_items.empty() && m_others.empty()) {
-        mkkit::emptyState(tr("No scenario tests in tests/. Save one from a report ([Save as Scenario]) or from editor play."));
+        mkkit::emptyState(tr("No tests yet. Save a scenario from a report ([Save as Scenario]) or from editor play, or add a picture or performance test above."));
     } else if (shown.empty() && m_others.empty()) {
         mkkit::noMatches();
     }
@@ -441,7 +443,9 @@ void App::drawTests() {
             m_testSelected = id; // the commands act on the selected test
             mkkit::Commands& c = m_shell.commands;
             c.menuItem("Run", false, kIconPlay);
-            c.menuItem("Update Expected");
+            if (item && item->kind == TestKind::Picture) c.menuItem("Approve Picture");
+            else if (item && item->kind == TestKind::Performance) c.menuItem("Accept as Usual");
+            else c.menuItem("Update Expected");
             c.menuItem("Show File", false, kIconFolderOpen);
             ImGui::EndPopup();
         }
@@ -712,7 +716,7 @@ void App::drawTestHistory(const std::string& id) {
 
 void App::drawTestDetail() {
     if (m_testSelected.empty()) {
-        mkkit::emptyState(tr("Pick a scenario. Double-click runs it."));
+        mkkit::emptyState(tr("Pick a test. Double-click runs it."));
         return;
     }
     const auto it = m_results.find(m_testSelected);
@@ -734,17 +738,27 @@ void App::drawTestDetail() {
         ImGui::BeginDisabled(r.state == TestState::Running);
         if (mkkit::actionButton(kIconPlay, tr("Run"), {.iconFont = iconFont})) run({item});
         ImGui::SameLine();
-        if (iconButton(kIconAccept, tr("Update Expected"), tr("Rewrites the == values in the file with the current results (when the rules changed on purpose)"))) updateExpected(item.file);
+        if (item.kind == TestKind::Picture) {
+            ImGui::BeginDisabled(!mkcontract::pathExists(shotPicture(m_project, item.id)));
+            if (mkkit::actionButton(kIconAccept, tr("Approve Picture"), {.primary = r.state == TestState::Failed, .iconFont = iconFont, .tooltip = tr("What the last run drew is what the next ones should look like")})) approvePictures({item});
+            ImGui::EndDisabled();
+        } else if (item.kind == TestKind::Performance) {
+            ImGui::BeginDisabled(perfSeries(m_builds, item.id).empty());
+            if (mkkit::actionButton(kIconAccept, tr("Accept as Usual"), {.iconFont = iconFont, .tooltip = tr("The next builds are compared with the numbers of the last run (when the game does more on purpose)")})) acceptNumbers(item);
+            ImGui::EndDisabled();
+        } else if (iconButton(kIconAccept, tr("Update Expected"), tr("Rewrites the == values in the file with the current results (when the rules changed on purpose)"))) updateExpected(item.file);
         ImGui::EndDisabled();
         ImGui::SameLine();
-        ImGui::BeginDisabled(m_scenario.undo.empty() || m_scenario.file != item.file);
-        if (iconButton(kIconUndo, tr("Undo Test Change"))) stepScenario(true);
-        ImGui::EndDisabled();
-        ImGui::SameLine();
-        ImGui::BeginDisabled(m_scenario.redo.empty() || m_scenario.file != item.file);
-        if (iconButton(kIconRedo, tr("Redo Test Change"))) stepScenario(false);
-        ImGui::EndDisabled();
-        ImGui::SameLine();
+        if (item.kind == TestKind::Scenario) {
+            ImGui::BeginDisabled(m_scenario.undo.empty() || m_scenario.file != item.file);
+            if (iconButton(kIconUndo, tr("Undo Test Change"))) stepScenario(true);
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+            ImGui::BeginDisabled(m_scenario.redo.empty() || m_scenario.file != item.file);
+            if (iconButton(kIconRedo, tr("Redo Test Change"))) stepScenario(false);
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+        }
     }
     if (!r.file.empty() || selected) {
         const std::string file = selected ? item.file : r.file;
@@ -754,8 +768,10 @@ void App::drawTestDetail() {
     for (const std::string& line : r.failures) ImGui::TextWrapped("%s", line.c_str());
     ImGui::PopStyleColor();
     if (!ImGui::BeginTabBar("##testtabs")) return;
-    if (selected && ImGui::BeginTabItem(tr("Test"))) {
-        drawChecks(item);
+    if (selected && ImGui::BeginTabItem(item.kind == TestKind::Picture ? tr("Picture") : item.kind == TestKind::Performance ? tr("Numbers") : tr("Test"))) {
+        if (item.kind == TestKind::Picture) drawPicture(item);
+        else if (item.kind == TestKind::Performance) drawPerformance(item);
+        else drawChecks(item);
         ImGui::EndTabItem();
     }
     if (selected && ImGui::BeginTabItem(tr("File"))) {

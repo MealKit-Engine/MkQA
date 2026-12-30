@@ -5,7 +5,9 @@
 //   <game folder>/bugreports/<YYYY-MM-DD_HH-MM[-n]>.zip   info.txt, log.txt, screenshot.png, replay.rec (absent outside a match)
 //   <game folder>/crash/<YYYY-MM-DD_HH-MM[-n]>.zip        info.txt, crash.txt, log.txt, crash.dmp, replay.rec
 //   <game folder>/replays/<YYYY-MM-DD_HH-MM[-n]>.rec      input recording "MKINPUT1"
+//   <game folder>/desync/desync_<seed>_t<tick>_p<player>.txt   desync dumps (Desync.h), during development in <project>/build/desync
 //   <game folder> = <user data folder>/<name line of mealkit.project>  (Windows %LOCALAPPDATA%)
+#include "mkqa/Desync.h"
 #include "mkqa/Symbols.h"
 
 #include <cstdint>
@@ -38,8 +40,8 @@ struct Recording {
 };
 Recording readRecording(const std::vector<uint8_t>& bytes);
 
-enum class Kind { Bug, Crash, Replay };
-const char* kindName(Kind kind); // "bug", "crash", "replay"
+enum class Kind { Bug, Crash, Replay, Desync };
+const char* kindName(Kind kind); // "bug", "crash", "replay", "desync"
 
 // One file in the list
 struct Entry {
@@ -48,12 +50,16 @@ struct Entry {
     std::string name;  // file name without extension ("2026-10-28_13-53-2")
     std::string stamp; // "2026-10-28 13:53" ("" if the name isn't a stamp)
     uint64_t bytes = 0;
+    std::vector<std::string> parts; // of a desync: the dump of every player there is one of, path is the first
     std::string from;  // whose it is, in a shared folder ("dana@PC-7"); "" on this PC
 };
 std::string stampOf(const std::string& name); // "2026-10-28_13-53-2" → "2026-10-28 13:53", "" for other names
 void sortEntries(std::vector<Entry>& entries); // newest first
-// Every report and replay of the game folder, newest first (by name stamp, then -n)
-std::vector<Entry> listEntries(const std::string& gameFolder);
+// Every report and replay of the game folder, newest first (by name stamp, then -n; a desync by its files' time). project: its build/desync too
+std::vector<Entry> listEntries(const std::string& gameFolder, const std::string& project = {});
+// The dumps of one desync are one entry, whichever PC each is from. Before sortEntries
+void joinDesyncs(std::vector<Entry>& entries);
+std::string timeStamp(const std::string& file); // when it was written, like a name's stamp: "2026-10-28 13:53"
 // One file from anywhere (--file): a .rec is a replay, a .zip a crash report when it holds crash.txt, else a bug report
 bool fileEntry(const std::string& path, Entry& out, std::string& error);
 
@@ -77,6 +83,10 @@ struct Report {
     std::string crashSite; // a crash's reason and place: "signal 11 at World::step (World.cpp:12)", "c0000005 at Game.exe+0x1a2b", "signal 6: Assertion failed: ..."
     std::string crashKey;  // equal for reports of the same crash; "" when the report doesn't say enough to compare it
 
+    std::vector<DesyncDump> dumps; // of a desync, by player
+    DesyncDiff desync;
+    std::string desyncSite; // "slots[1].falls at tick 812"
+
     std::string value(const std::string& key) const; // info value, "" if absent
     // Text for pasting into an issue tracker: file, header, info lines, crash.txt
     std::string summaryText() const;
@@ -99,6 +109,9 @@ struct DumpSite {
     uint32_t code = 0;  // exception code
 };
 bool readDumpSite(const std::vector<uint8_t>& dump, DumpSite& out);
+
+// The recording of the match a desync happened in, by its seed: the newest that reaches the tick, npos when there is none
+size_t recordingOf(const std::vector<Report>& reports, const Report& desync);
 
 // The reports of the same crash as reports[index], itself included, in list order (newest first)
 std::vector<size_t> sameCrash(const std::vector<Report>& reports, size_t index);
@@ -131,7 +144,9 @@ std::string projectAbove(const std::string& file);
 std::string editorExe(const std::string& engineDirectory);
 // The file to give the editor: the report itself, or a copy in the temp folder that the engine can read when it was packed again
 bool editorFile(const Report& report, std::string& path, std::string& error);
-// Command line that opens the report/replay in the editor (it plays to the report's tick and pauses)
-std::vector<std::string> editorReplayArgs(const std::string& editor, const Project& project, const std::string& file);
+// Command line that opens the report/replay in the editor. It plays to the report's tick and pauses; with a tick it is there at once
+std::vector<std::string> editorReplayArgs(const std::string& editor, const Project& project, const std::string& file, uint32_t tick = 0);
+std::string engineVersion(const Project& project); // "0.9.75", "" when the folder doesn't say
+bool opensAtTick(const Project& project); // the engine's editor can do that (0.9.75)
 
 } // namespace mkqa
