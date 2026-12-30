@@ -87,9 +87,45 @@ bool readBuild(const std::string& path, BuildRecord& out) {
             t.id = value.substr(tab + 1, second == std::string::npos ? second : second - tab - 1);
             if (second != std::string::npos) t.message = value.substr(second + 1);
             out.tests.push_back(std::move(t));
+        } else if (key == "perf") {
+            std::vector<std::string> parts;
+            for (size_t from = 0; from <= value.size();) {
+                const size_t end = std::min(value.find('\t', from), value.size());
+                parts.push_back(value.substr(from, end - from));
+                from = end + 1;
+            }
+            if (parts.size() < 5) continue;
+            PerfRecord p;
+            const size_t space = parts[0].find(' ');
+            const std::string state = parts[0].substr(0, space);
+            p.failed = state == "failed", p.accepted = state == "accepted";
+            if (space != std::string::npos) p.date = parts[0].substr(space + 1);
+            p.id = parts[1], p.pc = parts[2], p.settings = parts[3];
+            for (const std::string& w : mkcontract::splitWords(parts[4]))
+                if (const size_t eq = w.find('='); eq != std::string::npos) p.values.emplace_back(w.substr(0, eq), std::strtod(w.c_str() + eq + 1, nullptr));
+            out.perf.push_back(std::move(p));
         }
     }
     return known;
+}
+
+bool writeBuild(const std::string& path, BuildRecord& b, std::string& error) {
+    std::sort(b.tests.begin(), b.tests.end(), [](const TestRecord& x, const TestRecord& y) { return x.id < y.id; });
+    std::sort(b.perf.begin(), b.perf.end(), [](const PerfRecord& x, const PerfRecord& y) { return x.id != y.id ? x.id < y.id : x.pc < y.pc; });
+    std::string text = "# Test results of one build (MkQA)\n@format qa-results 1\nbuild " + word(b.version) + " " + word(b.commit) + " " + word(b.id) + "\n";
+    if (!b.system.empty()) text += "system " + b.system + "\n";
+    text += "first " + b.first + "\nlast " + b.last + "\n";
+    for (const TestRecord& t : b.tests)
+        text += std::string("test ") + testStateName(t.state) + " " + number(t.seconds) + " " + std::to_string(t.runs) + " " + std::to_string(t.failedRuns) + " " + t.date + "\t" + t.id +
+                (t.message.empty() ? "" : "\t" + t.message) + "\n";
+    for (const PerfRecord& p : b.perf) {
+        text += std::string("perf ") + (p.accepted ? "accepted" : p.failed ? "failed" : "ok") + " " + p.date + "\t" + p.id + "\t" + p.pc + "\t" + p.settings + "\t";
+        for (size_t i = 0; i < p.values.size(); ++i) text += (i ? " " : "") + p.values[i].first + "=" + number(p.values[i].second, "%.6g");
+        text += "\n";
+    }
+    if (mkcontract::writeFile(path, text)) return true;
+    error = "cannot write " + path;
+    return false;
 }
 
 // Random input has other seeds every time: all of it is one test
@@ -180,17 +216,14 @@ bool keepResults(const std::string& folder, const BuildRecord& build, const std:
         it->message = r.failures.empty() ? std::string() : oneLine(r.failures[0]);
         if (const std::string place = r.file + ":"; !r.file.empty() && it->message.rfind(place, 0) == 0) it->message = "line " + it->message.substr(place.size()); // the folder is that of one PC
     }
-    std::sort(b.tests.begin(), b.tests.end(), [](const TestRecord& x, const TestRecord& y) { return x.id < y.id; });
-    std::string text = "# Test results of one build (MkQA)\n@format qa-results 1\nbuild " + word(b.version) + " " + word(b.commit) + " " + word(b.id) + "\n";
-    if (!b.system.empty()) text += "system " + b.system + "\n";
-    text += "first " + b.first + "\nlast " + b.last + "\n";
-    for (const TestRecord& t : b.tests)
-        text += std::string("test ") + testStateName(t.state) + " " + number(t.seconds) + " " + std::to_string(t.runs) + " " + std::to_string(t.failedRuns) + " " + t.date + "\t" + t.id +
-                (t.message.empty() ? "" : "\t" + t.message) + "\n";
-    if (!mkcontract::writeFile(path, text)) {
-        error = "cannot write " + path;
-        return false;
+    for (const TestResult& r : results) {
+        if (!r.ended() || r.perf.values.empty()) continue;
+        auto it = std::find_if(b.perf.begin(), b.perf.end(), [&](const PerfRecord& p) { return p.id == r.id && p.pc == r.perf.pc; });
+        if (it == b.perf.end()) it = b.perf.insert(it, PerfRecord{});
+        const bool accepted = it->accepted && it->settings == r.perfSettings && r.state != TestState::Failed;
+        *it = {oneLine(r.id), r.perf.pc, r.perfSettings, date, r.perf.values, r.state == TestState::Failed, accepted};
     }
+    if (!writeBuild(path, b, error)) return false;
     if (keep == 0) return true;
     std::vector<BuildRecord> all = readResults(folder);
     for (size_t i = 0; i + keep < all.size(); ++i) {
@@ -213,6 +246,35 @@ std::vector<BuildRecord> readResults(const std::string& folder) {
         return a.last != b.last ? a.last < b.last : a.file < b.file;
     });
     return out;
+}
+
+std::vector<PerfValues> perfBefore(const std::vector<BuildRecord>& builds, const std::string& now, const std::string& id, const std::string& pc, const std::string& settings) {
+    std::vector<PerfValues> out;
+    for (size_t i = builds.size(); i-- > 0 && out.size() < 5;)
+        for (const PerfRecord& p : builds[i].perf) {
+            if (p.id != id || p.pc != pc || p.settings != settings || p.failed || (builds[i].id == now && !p.accepted)) continue;
+            out.push_back(p.values);
+            if (p.accepted) return out;
+        }
+    return out;
+}
+
+bool acceptPerf(const std::string& folder, const std::string& id, std::string& error) {
+    // The numbers measured last, on whatever PC and build that was
+    std::vector<BuildRecord> builds = readResults(folder);
+    BuildRecord* build = nullptr;
+    PerfRecord* last = nullptr;
+    for (BuildRecord& b : builds)
+        for (PerfRecord& p : b.perf)
+            if (p.id == id && (!last || p.date >= last->date)) build = &b, last = &p;
+    if (!last) {
+        error = "there are no numbers of " + id + " yet: run it first";
+        return false;
+    }
+    last->accepted = true, last->failed = false;
+    for (TestRecord& t : build->tests)
+        if (t.id == id && t.message.find(", usually ") != std::string::npos) t.state = TestState::Passed, t.message.clear();
+    return writeBuild(build->file, *build, error);
 }
 
 const char* changeName(TestChange::Kind kind) {
@@ -262,7 +324,96 @@ std::vector<TestChange> compareBuilds(const std::vector<BuildRecord>& builds, si
     return out;
 }
 
-std::string htmlReport(const std::string& game, const std::vector<BuildRecord>& builds, size_t lastBuilds) {
+bool PerfSeries::has(const PerfMetric& metric) const {
+    return std::any_of(points.begin(), points.end(), [&](const Point& p) { return perfValue(p.perf->values, metric.key) != nullptr; });
+}
+bool PerfSeries::failed(size_t point, const PerfMetric& metric, const PerfTest& test) const {
+    const double* now = perfValue(points[point].perf->values, metric.key);
+    if (!points[point].perf->failed || !now) return false;
+    const auto only = [&](const PerfValues& all) {
+        const double* v = perfValue(all, metric.key);
+        return v ? PerfValues{{metric.key, *v}} : PerfValues{};
+    };
+    PerfTest one;
+    one.slower = test.slower, one.budgets = only(test.budgets);
+    std::vector<PerfValues> before;
+    for (size_t i = point; i-- > 0 && before.size() < 5;) {
+        if (!points[i].perf->failed) before.push_back(only(points[i].perf->values));
+        if (points[i].perf->accepted) break;
+    }
+    return !perfProblems(one, {{metric.key, *now}}, before).empty();
+}
+std::vector<PerfSeries> perfSeries(const std::vector<BuildRecord>& builds, const std::string& id) {
+    std::vector<PerfSeries> out;
+    for (size_t i = builds.size(); i-- > 0;) // the newest says which settings count
+        for (const PerfRecord& p : builds[i].perf) {
+            if (!id.empty() && p.id != id) continue;
+            auto it = std::find_if(out.begin(), out.end(), [&](const PerfSeries& s) { return s.id == p.id && s.pc == p.pc; });
+            if (it == out.end()) it = out.insert(it, PerfSeries{p.id, p.pc, {}});
+            if (it->points.empty() || it->points[0].perf->settings == p.settings) it->points.push_back({&builds[i], &p});
+        }
+    for (PerfSeries& s : out) std::reverse(s.points.begin(), s.points.end());
+    std::sort(out.begin(), out.end(), [](const PerfSeries& a, const PerfSeries& b) { return a.id != b.id ? a.id < b.id : a.pc < b.pc; });
+    return out;
+}
+
+namespace {
+// One value over the builds, from 0 up: a line, the budget dashed, what failed marked with a cross
+std::string chart(const PerfSeries& series, const PerfMetric& m, const PerfTest& test) {
+    const double* budget = perfValue(test.budgets, m.key);
+    constexpr double kWidth = 340.0, kHeight = 130.0, kTop = 10.0, kLeft = 6.0;
+    double most = budget ? *budget : 0.0, last = 0.0;
+    for (const PerfSeries::Point& p : series.points)
+        if (const double* v = perfValue(p.perf->values, m.key)) most = std::max(most, *v), last = *v;
+    most = most > 0.0 ? most * 1.1 : 1.0;
+    const double step = series.points.size() > 1 ? (kWidth - 2.0 * kLeft) / static_cast<double>(series.points.size() - 1) : 0.0;
+    const auto xy = [&](size_t i, double v) { return std::pair(series.points.size() > 1 ? kLeft + step * static_cast<double>(i) : kWidth * 0.5, kTop + (kHeight - kTop) * (1.0 - v / most)); };
+    std::string line, marks;
+    for (size_t i = 0; i < series.points.size(); ++i) {
+        const PerfSeries::Point& p = series.points[i];
+        const double* v = perfValue(p.perf->values, m.key);
+        if (!v) continue;
+        const auto [px, py] = xy(i, *v);
+        const std::string x = number(px, "%.1f"), y = number(py, "%.1f");
+        line += (line.empty() ? "M" : "L") + x + " " + y;
+        const bool failed = series.failed(i, m, test);
+        marks += "<g>" + (failed ? "<path class=\"cross\" d=\"M" + number(px - 4, "%.1f") + " " + number(py - 4, "%.1f") + "l8 8m0 -8l-8 8\"/>" : "<circle class=\"dot\" cx=\"" + x + "\" cy=\"" + y + "\" r=\"4\"/>") +
+                 "<circle class=\"hit\" cx=\"" + x + "\" cy=\"" + y + "\" r=\"" + number(std::clamp(step * 0.5, 4.0, 12.0), "%.1f") + "\"/><title>" + html(p.build->label() + "\n" + perfText(m, *v) + (failed ? "\nfailed" : p.perf->accepted ? "\naccepted" : "") + "\n" + p.perf->date) + "</title></g>";
+    }
+    std::string out = "<figure><figcaption>" + html(m.name) + " <b>" + html(perfText(m, last)) + "</b>";
+    if (budget) out += "<span class=\"dim\"> budget " + html(perfText(m, *budget)) + "</span>";
+    out += "</figcaption><svg viewBox=\"0 0 340 136\" role=\"img\" aria-label=\"" + html(m.name) + " over the builds\"><path class=\"axis\" d=\"M0 130H340\"/>";
+    if (budget) {
+        const std::string y = number(xy(0, *budget).second, "%.1f");
+        out += "<path class=\"budget\" d=\"M0 " + y + "H340\"/>";
+    }
+    return out + "<path class=\"line\" d=\"" + line + "\"/>" + marks + "</svg></figure>\n";
+}
+
+std::string charts(const std::vector<BuildRecord>& builds, const std::vector<PerfTest>& tests) {
+    std::string out;
+    for (const PerfSeries& s : perfSeries(builds)) {
+        const auto test = std::find_if(tests.begin(), tests.end(), [&](const PerfTest& t) { return "performance " + t.name == s.id; });
+        out += "<h3>" + html(s.id) + "<span class=\"dim\"> " + html(s.pc) + "</span></h3>\n<div class=\"charts\">\n";
+        std::string head, rows;
+        for (const PerfMetric& m : kPerfMetrics) {
+            if (!s.has(m)) continue;
+            out += chart(s, m, test == tests.end() ? PerfTest{} : *test);
+            head += "<th>" + html(m.name) + "</th>";
+        }
+        for (size_t i = s.points.size(); i-- > 0;) {
+            rows += "<tr><th>" + html(s.points[i].build->label()) + (s.points[i].perf->failed ? " (failed)" : "") + "</th>";
+            for (const PerfMetric& m : kPerfMetrics)
+                if (const double* v = perfValue(s.points[i].perf->values, m.key); s.has(m)) rows += "<td>" + (v ? html(perfText(m, *v)) : std::string()) + "</td>";
+            rows += "</tr>\n";
+        }
+        out += "</div>\n<details><summary>All numbers</summary><div class=\"wide\"><table class=\"list\"><tr><th>Build</th>" + head + "</tr>\n" + rows + "</table></div></details>\n";
+    }
+    return out.empty() ? out : "<h2>Performance</h2>\n<p class=\"dim\">One point per build, the newest on the right. A cross failed, a dashed line is the budget. Point at one for its build.</p>\n" + out;
+}
+} // namespace
+
+std::string htmlReport(const std::string& game, const std::vector<BuildRecord>& builds, const std::vector<PerfTest>& tests, size_t lastBuilds) {
     const auto cell = [](const TestRecord* t, const std::string& build) {
         if (!t) return std::string("<td class=\"none\"></td>");
         const bool bad = t->state == TestState::Failed, flaky = t->state == TestState::Flaky;
@@ -273,8 +424,11 @@ std::string htmlReport(const std::string& game, const std::vector<BuildRecord>& 
         return std::string("<td class=\"") + (bad ? "bad" : flaky ? "flaky" : "good") + "\" title=\"" + html(about) + "\"><span>" + (bad ? "&#10005;" : flaky ? "~" : "&#10003;") + "</span></td>";
     };
     std::string out = "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>" + html(game) + " tests</title>\n<style>\n"
-        ":root{color-scheme:light dark;--page:#fff;--text:#191919;--dim:#666;--line:#e4e4e4;--good:#0aac23;--warn:#fbb315;--bad:#dc3c3d;--on:#fff}\n"
-        "@media(prefers-color-scheme:dark){:root{--page:#191919;--text:#efefef;--dim:#9c9c9c;--line:#383838}}\n"
+        ":root{color-scheme:light dark;--page:#fff;--text:#191919;--dim:#666;--line:#e4e4e4;--good:#0aac23;--warn:#fbb315;--bad:#dc3c3d;--on:#fff;--accent:#2a78d6}\n"
+        "@media(prefers-color-scheme:dark){:root{--page:#191919;--text:#efefef;--dim:#9c9c9c;--line:#383838;--accent:#3987e5}}\n"
+        "h3{font-size:15px;margin:20px 0 8px}.charts{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:20px 28px}figure{margin:0}figcaption b{font-size:17px}svg{display:block;width:100%;overflow:visible}\n"
+        ".line{fill:none;stroke:var(--accent);stroke-width:2;stroke-linejoin:round}.dot{fill:var(--accent);stroke:var(--page);stroke-width:2}.cross{stroke:var(--bad);stroke-width:2.5;fill:none}.hit{fill:transparent}g:hover .dot{stroke:var(--accent)}\n"
+        ".axis{stroke:var(--line)}.budget{stroke:var(--dim);stroke-dasharray:5 4}summary{cursor:pointer;margin-top:12px}\n"
         "body{background:var(--page);color:var(--text);font:15px/1.5 system-ui,sans-serif;margin:0 auto;max-width:1200px;padding:32px 24px}\n"
         "h1{font-size:24px;margin:0}h2{font-size:17px;margin:32px 0 8px}p{margin:4px 0}.dim{color:var(--dim)}\n"
         ".sum{display:flex;gap:32px;flex-wrap:wrap;margin-top:20px}.sum b{display:block;font-size:30px;line-height:1.2}\n"
@@ -326,7 +480,7 @@ std::string htmlReport(const std::string& game, const std::vector<BuildRecord>& 
             }
             out += "<td class=\"num dim\">" + (newest ? number(newest->seconds, "%.1f") + " s" : std::string()) + "</td></tr>\n";
         }
-        out += "</table></div>\n";
+        out += "</table></div>\n" + charts({mine.begin() + static_cast<std::ptrdiff_t>(from), mine.end()}, tests);
     }
     return out + "</body></html>\n";
 }

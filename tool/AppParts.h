@@ -3,6 +3,7 @@
 // Glyphs and small pieces the parts of the App share (App.cpp, AppReports.cpp, AppTests.cpp)
 #include "Strings.h"
 #include "mkqa/Reports.h"
+#include "mkqa/Scenarios.h"
 
 #include <mkcontract/Files.h>
 #include <mkkit/Form.h>
@@ -40,12 +41,14 @@ inline constexpr const char* kIconSettings = "\xEF\x9A\xA9";   // settings
 inline constexpr const char* kIconUndo = "\xEF\x86\x99";       // arrow_undo
 inline constexpr const char* kIconRedo = "\xEF\x85\xAE";       // arrow_redo
 inline constexpr const char* kIconHistory = "\xEF\x91\xBE";    // history: the history panel
+inline constexpr const char* kIconCompare = "\xEE\xAD\xA0";    // split_vertical: a desync, two pictures side by side
 inline constexpr const char* kIconChecklist = "\xEE\x8D\xA1";  // clipboard_task_list_ltr: the checklists panel
 
 bool contains(const std::string& text, const char* query); // upper and lower case alike
 std::string folderOf(const std::string& path);
 std::string baseName(const std::string& path);
 const char* kindLabel(Kind kind);
+const char* testKindLabel(TestKind kind);
 
 // Text that can be selected and copied, over the rest of the panel or height
 void outputBox(const char* id, const std::string& text, float height = -1.0f);

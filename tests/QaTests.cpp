@@ -713,6 +713,178 @@ void testHistory(const fs::path& root) {
     CHECK(keepResults(folder, builds[3], {result("a", S::Passed, 1)}, 2, error) && readResults(folder).size() == 2);
 }
 
+void testDesync(const fs::path& root) {
+    const fs::path game = root / "desynced", project = root / "desyncproject";
+    const auto dump = [](int player, const char* hash, const char* falls, const char* position) {
+        return bytes("# written on a desync\n@format desync 1\nplayer " + std::to_string(player) + "\ntick 900\nseed 2a\ncontent abcd\n\n[hashes]\n810 aa\n812 " + hash + "\n815 " + hash + "\n\n[state]\nmatch.time = 3\nslots[1].falls = " + falls +
+                     "\n\n[bodies]\nbody 3 00000003 p " + position + " q 0 0 0 1\ncharacter 3 p 5 5 5\n");
+    };
+    write(game / "desync" / "desync_2a_t900_p0.txt", dump(0, "bb", "1", "1 2 3"));
+    write(project / "build" / "desync" / "desync_2a_t900_p1.txt", dump(1, "cc", "2", "1 2 4"));
+    write(game / "desync" / "desync_2a_t900_p10.txt", dump(10, "bb", "1", "1 2 3"));
+    write(game / "desync" / "notes.txt", bytes("x"));
+    write(game / "replays" / "2026-01-01_10-00.rec", recording(3, 0x2a, 850));
+    write(game / "replays" / "2026-01-02_10-00.rec", recording(3, 0x2a, 300)); // ended before it
+    write(game / "replays" / "2026-01-03_10-00.rec", recording(3, 7, 2000));
+    const std::vector<Entry> entries = listEntries(str(game), str(project));
+    CHECK(entries.size() == 4 && entries[0].kind == Kind::Desync); // the newest: its files are from now
+    if (entries.size() != 4) return;
+    CHECK(entries[0].name == "desync_2a_t900" && entries[0].parts.size() == 3 && entries[0].stamp.size() == 16);
+    std::vector<Report> reports;
+    for (const Entry& e : entries) CHECK(loadReport(e, reports.emplace_back()));
+    const Report& r = reports[0];
+    CHECK(r.dumps.size() == 3 && r.dumps[2].player == 10 && r.desync.tick == 812 && r.desync.odd == std::vector<uint32_t>{1});
+    CHECK(r.desync.state.size() == 1 && r.desync.state[0].path == "slots[1].falls" && r.desync.state[0].values == std::vector<std::string>({"1", "2", "1"}));
+    CHECK(r.desync.physics.size() == 1 && r.desync.physics[0].path == "body 3 position");
+    CHECK(r.desyncSite == "slots[1].falls at tick 812" && r.value("tick") == "812" && issueTitle(r) == "Desync: slots[1].falls at tick 812");
+    CHECK(issueBody(r).find("body 3 position") != std::string::npos && r.summaryText().find("differs from the others: player 1") != std::string::npos);
+    const size_t match = recordingOf(reports, r);
+    CHECK(match != std::string::npos && reports[match].entry.name == "2026-01-01_10-00");
+
+    // One PC has one player's dump, another the other's: together in the shared folder
+    std::string error;
+    const fs::path shared = root / "desyncshared";
+    fs::create_directories(shared);
+    Entry mine = entries[0], other = entries[0];
+    mine.parts = {entries[0].parts[0]}, other.parts = {entries[0].parts[1]}, other.path = other.parts[0];
+    CHECK(shareReport(mine, str(shared), "a@1", error) && shareReport(other, str(shared), "b@2", error));
+    const std::vector<Entry> together = mergeEntries({mine}, listShared(str(shared)), "a@1");
+    CHECK(together.size() == 1 && together[0].parts.size() == 2 && together[0].from != "");
+    Entry file;
+    CHECK(fileEntry(str(game / "desync" / "desync_2a_t900_p10.txt"), file, error) && file.kind == Kind::Desync && file.parts.size() == 2);
+
+    // Alone it doesn't say what differs
+    write(root / "alone" / "desync" / "desync_1_t5_p0.txt", dump(0, "bb", "1", "1 2 3"));
+    Report alone;
+    CHECK(loadReport(listEntries(str(root / "alone"))[0], alone) && alone.desync.tick == -1 && alone.desyncSite == "desync at tick 900");
+    write(root / "alone" / "desync" / "desync_1_t5_p0.txt", bytes("something else"));
+    CHECK(!loadReport(listEntries(str(root / "alone"))[0], alone) && !alone.error.empty());
+
+    Project p;
+    p.directory = str(project), p.engine = str(root / "desyncengine");
+    CHECK(!opensAtTick(p));
+    write(root / "desyncengine" / "VERSION", bytes("0.9.74\n"));
+    CHECK(!opensAtTick(p));
+    write(root / "desyncengine" / "VERSION", bytes("0.10.0\n"));
+    CHECK(opensAtTick(p));
+    CHECK(editorReplayArgs("ed", p, "a.rec", 812).back() == "812" && editorReplayArgs("ed", p, "a.rec").back() == "a.rec");
+}
+
+void testPerformance(const fs::path& root) {
+    std::vector<std::string> problems;
+    const std::string text = "@format qa-performance 1\nrun arena scene scenes/a.scene seconds 5 runs 2\nrun menu quality 0\nbudget frame 16.6\nbudget arena memory 800\nslower menu 0\nbudget arena speed 3\nrun arena\n";
+    const std::vector<PerfTest> tests = parsePerfTests(text, &problems);
+    CHECK(tests.size() == 2 && problems.size() == 2);
+    if (tests.size() != 2) return;
+    CHECK(tests[0].runs == 2 && tests[0].seconds == 5.0 && tests[0].slower == 20.0 && tests[1].slower == 0.0 && tests[1].quality == 0);
+    CHECK(perfValue(tests[0].budgets, "memory") && *perfValue(tests[0].budgets, "memory") == 800.0 && *perfValue(tests[1].budgets, "frame") == 16.6 && !perfValue(tests[1].budgets, "memory"));
+    CHECK(tests[0].settings() != tests[1].settings());
+    const std::vector<PerfTest> changed = parsePerfTests(withBudget(text, "arena", "memory", "900"));
+    CHECK(*perfValue(changed[0].budgets, "memory") == 900.0);
+    CHECK(!perfValue(parsePerfTests(withBudget(text, "arena", "memory", ""))[0].budgets, "memory"));
+    CHECK(*perfValue(parsePerfTests(withBudget(text, "menu", "load", "5000"))[1].budgets, "load") == 5000.0);
+    CHECK(parsePerfTests(withPerfRun("", "first")).size() == 1);
+
+    PerfRun run;
+    CHECK(parsePerfRun("x\nBENCHMARK frames=600 avg=8.25 p99=9.5 worst=12 sim=1.5 gpu=0 mem=512 gpumem=300 load=4260ms\nmore\n", "gpu         Card | driver 1 | Vulkan | 8 GB\ncpu         Chip\n", run));
+    CHECK(run.pc.find("Card") == 0 && run.pc.find("Chip") != std::string::npos && perfValue(run.values, "load") && *perfValue(run.values, "load") == 4260.0 && !perfValue(run.values, "gpu"));
+    CHECK(!parsePerfRun("nothing", "", run));
+    CHECK(*perfValue(middleValues({{{"frame", 9.0}}, {{"frame", 30.0}}, {{"frame", 8.0}}}), "frame") == 9.0);
+    const std::vector<PerfValues> before = {{{"frame", 8.0}, {"tick", 0.05}, {"worst", 10.0}}};
+    CHECK(perfProblems(tests[0], {{"frame", 9.0}, {"tick", 0.1}, {"worst", 40.0}, {"memory", 100.0}}, before).empty()); // noise
+    CHECK(perfProblems(tests[0], {{"frame", 10.0}, {"memory", 100.0}}, before).size() == 1);
+    CHECK(perfProblems(tests[0], {{"frame", 20.0}, {"memory", 900.0}}, before).size() == 3);
+    CHECK(perfProblems(tests[1], {{"frame", 12.0}}, before).empty());
+
+    // Kept with the builds, and compared with the same PC and settings only
+    const std::string folder = str(root / "perf");
+    std::string error;
+    const auto keep = [&](const char* version, double frame, TestState state, const char* pc = "PC") {
+        BuildRecord b = buildOf(std::string("version ") + version + ", commit c6ea04d, simulation 73c907401a03a143, clang-x64", "");
+        b.id = version, b.first = std::string("2026-01-0") + version[2] + " 10:00";
+        TestResult r;
+        r.id = "performance arena", r.state = state, r.runs = 1, r.perf.pc = pc, r.perfSettings = "s", r.perf.values = {{"frame", frame}, {"memory", 500.0}};
+        if (state == TestState::Failed) r.failures = {"Frame time 20 ms, usually 8 ms (150% more)"};
+        CHECK(keepResults(folder, b, {r}, 0, error));
+    };
+    keep("0.1", 8.0, TestState::Passed), keep("0.1", 80.0, TestState::Passed, "Other"), keep("0.2", 9.0, TestState::Passed), keep("0.3", 20.0, TestState::Failed);
+    std::vector<BuildRecord> builds = readResults(folder);
+    CHECK(builds.size() == 3 && builds[0].perf.size() == 2);
+    const auto usual = [&](const char* now) { return perfBefore(builds, now, "performance arena", "PC", "s"); };
+    CHECK(usual("0.4").size() == 2 && *perfValue(usual("0.4")[0], "frame") == 9.0 && usual("0.2").size() == 1 && perfBefore(builds, "0.4", "performance arena", "PC", "t").empty());
+    CHECK(acceptPerf(folder, "performance arena", error));
+    builds = readResults(folder);
+    CHECK(usual("0.4").size() == 1 && *perfValue(usual("0.4")[0], "frame") == 20.0 && builds[2].find("performance arena")->state == TestState::Passed);
+    CHECK(!acceptPerf(folder, "performance none", error));
+    const std::string page = htmlReport("Game", builds);
+    CHECK(page.find("<svg") != std::string::npos && page.find("Frame time") != std::string::npos);
+}
+
+void testPictures(const fs::path& root) {
+    const fs::path dir = root / "pictures";
+    write(dir / "mealkit.project", bytes("name Shots\n"));
+    write(dir / "build.bat", bytes(""));
+    write(dir / "tests" / "golden" / "shots.txt", bytes("@format golden 1\nroom scenes/a.scene 1 2 3 0 0 pbr\ngame start tick 2.5s seed 4 size 320x200\ngame menu frame 30\ntolerance 10 1\ntolerance menu 0 0\nignore menu 0 0 4 4\n"
+                                                        "game bad\ngame menu frame 2\nignore none 1 2 3 4\n"));
+    Project p;
+    CHECK(readProject(str(dir), p));
+    std::vector<std::string> problems;
+    const std::vector<Shot> shots = readShots(p, &problems);
+    CHECK(shots.size() == 3 && problems.size() == 3);
+    if (shots.size() != 3) return;
+    CHECK(!shots[0].game && shots[0].tolerance.difference == 10 && shots[1].when == "2.5s" && shots[1].seed == 4 && shots[1].width == 320 && shots[2].frame == 30 && shots[2].tolerance.difference == 0 && shots[2].ignored.size() == 1);
+
+    Picture a{40, 20, std::vector<uint8_t>(40 * 20 * 4, 100)};
+    Picture b = a;
+    std::string error;
+    CHECK(comparePictures(a, b, {}, {}).same);
+    for (int x = 10; x < 20; ++x) b.rgba[static_cast<size_t>(5 * 40 + x) * 4] = 200;
+    const PictureDiff d = comparePictures(a, b, {8, 0.5}, {});
+    CHECK(!d.same && d.largest == 100 && d.where.x == 10 && d.where.y == 5 && d.where.width == 10 && d.where.height == 1 && d.marked.width == 40 && d.percent == 1.25);
+    CHECK(comparePictures(a, b, {8, 2.0}, {}).same && comparePictures(a, b, {100, 0.0}, {}).same && comparePictures(a, b, {0, 0.0}, {{8, 4, 14, 3}}).same);
+    CHECK(!comparePictures(a, Picture{20, 20, std::vector<uint8_t>(1600, 100)}, {255, 100.0}, {}).same);
+    CHECK(savePicture(str(dir / "a.png"), a, error) && savePicture(str(dir / "b.png"), b, error));
+    Picture back;
+    CHECK(loadPicture(str(dir / "b.png"), back, error) && back.width == 40 && back.rgba == b.rgba);
+    CHECK(!loadPicture(str(dir / "mealkit.project"), back, error));
+
+    const std::vector<TestItem> items = projectTests(p);
+    CHECK(std::count_if(items.begin(), items.end(), [](const TestItem& i) { return i.kind == TestKind::Picture; }) >= 3);
+    CHECK(!approvePicture(p, "picture menu", "menu", error));
+#if !defined(_WIN32)
+    // A game that copies a picture to where it should draw one
+    const char* system =
+#if defined(__APPLE__)
+        "macos";
+#else
+        "linux";
+#endif
+    write(dir / "qa" / "performance.txt", bytes("run arena runs 2\nbudget frame 5\n"));
+    for (const char* name : {"Shots", "Shots_headless"}) {
+        const fs::path exe = dir / "build" / system / "Release" / "bin" / name;
+        write(exe, bytes("#!/bin/sh\ncd \"$(dirname \"$0\")/../../../..\"\n[ \"$1\" = --benchmark ] && echo 'BENCHMARK frames=10 avg=8 p99=9' && exit 0\n"
+                         "for a in \"$@\"; do [ \"$last\" = --capture ] && cp next.png \"$a\"; last=\"$a\"; done\nexit 0\n"));
+        fs::permissions(exe, fs::perms::owner_all);
+    }
+    const auto run = [&](const char* id) {
+        TestResult r;
+        for (const TestItem& i : projectTests(p))
+            if (RunTask t; i.id == id && itemTask(p, i, {}, {}, t, error)) r = runTask(t, {});
+        return r;
+    };
+    fs::copy_file(dir / "a.png", dir / "next.png");
+    const TestResult first = run("picture menu");
+    CHECK(first.state == TestState::Failed && !first.failures.empty() && first.failures[0].find("no approved picture") != std::string::npos);
+    CHECK(approvePicture(p, "picture menu", "menu", error) && fs::exists(dir / "tests" / "golden" / "menu.png"));
+    CHECK(run("picture menu").state == TestState::Passed);
+    fs::copy_file(dir / "b.png", dir / "next.png", fs::copy_options::overwrite_existing);
+    CHECK(run("picture menu").state == TestState::Failed && fs::exists(diffPicture(p, "picture menu")));
+    CHECK(approvePicture(p, "picture menu", "menu", error) && !fs::exists(diffPicture(p, "picture menu")) && run("picture menu").state == TestState::Passed);
+    const TestResult measured = run("performance arena");
+    CHECK(measured.state == TestState::Failed && measured.runs == 2 && measured.failures.size() == 1 && perfValue(measured.perf.values, "frame"));
+#endif
+}
+
 void testJunit() {
     const std::string x = junitXml("My \"Game\"", {{"jump", true, 0.5, {}, "x"}, {"fall", false, 0.25, "3: hp < 0 & dead\nsecond", "out\x01put"}});
     CHECK(x.find("<testsuite name=\"My &quot;Game&quot;\" tests=\"2\" failures=\"1\" time=\"0.750\">") != std::string::npos);
@@ -911,6 +1083,9 @@ int main() {
     testScenarios(root);
     testRunner(root);
     testHistory(root);
+    testDesync(root);
+    testPerformance(root);
+    testPictures(root);
     testJunit();
     testProject(root);
     testTests(root);

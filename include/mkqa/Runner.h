@@ -4,6 +4,8 @@
 // with random input, and mp_test over a matrix of players and network faults. No window/ImGui.
 // Runs of one test are also compared with each other: the game writes a state hash per tick (--hash-log), and the same input must give the
 // same ones. Two that differ are a failure even when every check passes, because in multiplayer that is a desync.
+#include "mkqa/Performance.h"
+#include "mkqa/Pictures.h"
 #include "mkqa/Scenarios.h"
 #include "mkqa/Tests.h"
 
@@ -11,6 +13,7 @@
 #include <condition_variable>
 #include <deque>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -19,8 +22,12 @@
 
 namespace mkqa {
 
+struct BuildRecord;
+
 enum class TestState { NotRun, Running, Passed, Flaky, Failed };
 const char* testStateName(TestState state); // "passed", "flaky", ...
+
+inline constexpr unsigned kPictureTimeout = 180; // seconds for one shot
 
 struct TestResult {
     std::string id;   // TestItem::id, mpCaseName, "random [seed 3]"
@@ -31,6 +38,8 @@ struct TestResult {
     std::string output;                // of that run, else of the last one
     double seconds = 0.0;              // of one run, on average
     unsigned runs = 0, failedRuns = 0;
+    PerfRun perf;             // of a performance test: the middle of its runs
+    std::string perfSettings; // PerfTest::settings
     std::string build; // the game's "version X, commit Y, simulation Z, group" from its output, "" when it didn't say
     bool ended() const { return state == TestState::Passed || state == TestState::Flaky || state == TestState::Failed; }
 };
@@ -47,6 +56,15 @@ struct RunTask {
     double soakSeconds = 0.0; // again and again until this much time went by
     std::string hashFolder;   // where the hash logs go while the runs are compared; "" compares nothing
     bool random = false;      // the first run writes the checks, the files stay only when it fails
+    bool alone() const { return multiplayer || perf; }
+
+    // A performance test: before gives the numbers of the last builds on that PC
+    std::shared_ptr<const PerfTest> perf;
+    std::function<std::vector<PerfValues>(const std::string& pc)> before;
+    // A picture test
+    std::shared_ptr<const Shot> shot;
+    std::string drawn; // the file the program writes: moved to picture
+    std::string picture, approved, difference; // the files: what is drawn, what it should look like, where it doesn't
 };
 struct RunSettings {
     unsigned retries = 0, repeat = 1;
@@ -55,6 +73,10 @@ struct RunSettings {
 };
 // error: the item can't run (its recording is missing). It still makes a task's result, a failure
 bool scenarioTask(const Project& project, const std::string& headless, const TestItem& item, const RunSettings& settings, RunTask& out, std::string& error);
+bool perfTask(const Project& project, const TestItem& item, const std::vector<BuildRecord>& builds, const RunSettings& settings, RunTask& out, std::string& error);
+bool pictureTask(const Project& project, const TestItem& item, const RunSettings& settings, RunTask& out, std::string& error);
+// Any of the three kinds. builds: the results so far (History.h)
+bool itemTask(const Project& project, const TestItem& item, const std::vector<BuildRecord>& builds, const RunSettings& settings, RunTask& out, std::string& error);
 RunTask mpTask(const Project& project, const MpCase& c, const RunSettings& settings);
 std::vector<double> numberList(const std::string& text); // "0, 80 120"
 // Every combination, at most kMaxMatrix

@@ -83,8 +83,10 @@ bool App::iconButton(const char* glyph, const char* name, const char* about) {
 void App::buildCommands(const std::string& userDir) {
     const auto project = [this] { return m_project.valid; };
     const auto report = [this] { return !m_testsPage && selectedReport(); };
-    const auto playable = [this] { return !m_testsPage && selectedReport() && selectedReport()->recording.valid; };
+    const auto opens = [this] { return !m_testsPage && selectedReport() && playable(*selectedReport()); };
+    const auto recorded = [this] { return !m_testsPage && selectedReport() && selectedReport()->recording.valid; };
     const auto test = [this] { return m_testsPage && selectedTest(); };
+    const auto isKind = [this, test](TestKind kind) { return test() && selectedTest()->kind == kind; };
     const auto idle = [this] {
         const auto it = m_results.find(m_testSelected);
         return it == m_results.end() || it->second.state != TestState::Running;
@@ -113,9 +115,11 @@ void App::buildCommands(const std::string& userDir) {
          .section = trn("File")},
         {.name = trn("Shared Report Folder..."), .enabled = project,
          .run = [this] { pickFolder(&App::m_sharedPath, m_settings.sharedReports.empty() ? m_project.directory : m_settings.sharedReports); }, .section = trn("File")},
-        {.name = trn("Open in Editor"), .chord = ImGuiKey_Enter, .chord2 = ImGuiKey_KeypadEnter, .enabled = playable,
+        {.name = trn("Open in Editor"), .chord = ImGuiKey_Enter, .chord2 = ImGuiKey_KeypadEnter, .enabled = opens,
          .run = [this] { openInEditor(*selectedReport()); }, .section = trn("Edit"), .keysApply = list},
-        {.name = trn("Save as Scenario"), .enabled = playable, .run = [this] { saveAsScenario(*selectedReport()); }, .section = trn("Edit")},
+        {.name = trn("Open at Tick"), .enabled = [this, opens] { return opens() && m_opensAtTick && m_openTickOf == selectedReport()->entry.path; },
+         .run = [this] { openInEditor(*selectedReport(), static_cast<uint32_t>(std::max(1, m_openTick))); }, .section = trn("Edit")},
+        {.name = trn("Save as Scenario"), .enabled = recorded, .run = [this] { saveAsScenario(*selectedReport()); }, .section = trn("Edit")},
         {.name = trn("Copy Info"), .enabled = report, .run = [this] { copyInfo(*selectedReport()); }, .section = trn("Edit")},
         {.name = trn("Report as Issue..."), .enabled = report, .run = [this] { startIssue(*selectedReport()); }, .section = trn("Edit")},
         {.name = trn("Attach File..."), .enabled = report,
@@ -154,8 +158,13 @@ void App::buildCommands(const std::string& userDir) {
         {.name = trn("Stop"), .enabled = [this] { return m_runner.left() > 0; }, .run = [this] { stopRuns(); }, .section = trn("Tests")},
         {.name = trn("Export Results..."), .enabled = [this] { return hasResults(); }, .run = [this] { exportResults(); }, .section = trn("Tests")},
         {.name = trn("Export Build History..."), .enabled = [this] { return !m_builds.empty(); }, .run = [this] { exportHistory(); }, .section = trn("Tests")},
-        {.name = trn("Update Expected"), .enabled = [test, idle] { return test() && idle(); }, .run = [this] { updateExpected(selectedTest()->file); },
+        {.name = trn("Update Expected"), .enabled = [isKind, idle] { return isKind(TestKind::Scenario) && idle(); }, .run = [this] { updateExpected(selectedTest()->file); },
          .section = trn("Tests")},
+        {.name = trn("Approve Picture"), .enabled = [this, isKind, idle] { return isKind(TestKind::Picture) && idle() && mkcontract::pathExists(shotPicture(m_project, m_testSelected)); },
+         .run = [this] { approvePictures({*selectedTest()}); }, .section = trn("Tests")},
+        {.name = trn("Approve All New Pictures"), .enabled = [this] { return m_runner.left() == 0 && !unapproved().empty(); }, .run = [this] { approvePictures(unapproved()); }, .section = trn("Tests")},
+        {.name = trn("Accept as Usual"), .enabled = [this, isKind, idle] { return isKind(TestKind::Performance) && idle() && !perfSeries(m_builds, m_testSelected).empty(); },
+         .run = [this] { acceptNumbers(*selectedTest()); }, .section = trn("Tests")},
         {.name = trn("Run with Random Input"), .enabled = project, .run = [this] { runRandom(); }, .section = trn("Tests")},
         {.name = trn("Run mp_test"), .enabled = project, .run = [this] { runMpTest(); }, .section = trn("Tests")},
     });
@@ -175,7 +184,7 @@ void App::paletteItems(const char* query, const mkkit::Palette::Add& add) {
     }
     for (const TestItem& item : m_items) {
         const std::string id = item.id;
-        add(id, tr("Scenario"),
+        add(id, testKindLabel(item.kind),
             [this, id] {
                 m_selectTests = true;
                 m_testSelected = id;
@@ -262,6 +271,7 @@ void App::shutdown() {
     m_icons.clear();
     if (m_shot) SDL_DestroyTexture(m_shot);
     m_shot = nullptr;
+    dropPictures();
 }
 
 std::string App::title() const {
@@ -290,6 +300,9 @@ bool App::useProject(const std::string& directory) {
     m_settings = readQaSettings(m_project);
     m_jobs = static_cast<int>(m_settings.jobs), m_retries = static_cast<int>(m_settings.retries);
     m_loader.setSymbols(symbolSource(buildRoot(m_project), m_settings.symbols));
+    m_opensAtTick = opensAtTick(m_project);
+    m_openTickOf.clear();
+    dropPictures();
     m_changedSource.clear();
     m_sinceBuildCheck = 1e9;
     m_file.reset();
@@ -430,12 +443,12 @@ void App::drawMenu() {
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu(tr("Edit"))) {
-        for (const char* name : {"Undo Test Change", "Redo Test Change", "Open in Editor", "Open Dump in Debugger", "Save as Scenario", "Report as Issue...", "Copy Info", "Attach File...",
+        for (const char* name : {"Undo Test Change", "Redo Test Change", "Open in Editor", "Open at Tick", "Open Dump in Debugger", "Save as Scenario", "Report as Issue...", "Copy Info", "Attach File...",
                                  "Send to Shared Folder", "Show File", "Delete", "Search"}) c.menuItem(name);
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu(tr("Tests"))) {
-        for (const char* name : {"Run", "Run All", "Stop", "Update Expected", "Run with Random Input", "Run mp_test", "Export Results...", "Export Build History..."}) c.menuItem(name);
+        for (const char* name : {"Run", "Run All", "Stop", "Update Expected", "Approve Picture", "Approve All New Pictures", "Accept as Usual", "Run with Random Input", "Run mp_test", "Export Results...", "Export Build History..."}) c.menuItem(name);
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu(tr("View"))) {
@@ -478,7 +491,7 @@ void App::drawStatusBar() {
         }};
     }
     const Report* r = selectedReport();
-    const std::string shownFile = m_testsPage ? (selectedTest() ? "tests/" + baseName(selectedTest()->file) + ".scenario" : std::string())
+    const std::string shownFile = m_testsPage ? (selectedTest() ? pathFrom(m_project.directory, selectedTest()->file) : std::string())
                                               : (r ? r->entry.name : std::string());
     mkkit::statusBar({std::move(tests), {.text = shownFile}},
                      {{.text = trf("%d report(s), %d test(s)", static_cast<int>(m_reports.size()), static_cast<int>(m_items.size()))}});

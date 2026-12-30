@@ -1,5 +1,7 @@
 #include "mkqa/Runner.h"
 
+#include "mkqa/History.h"
+
 #include <mkcontract/Files.h>
 #include <mkcontract/Text.h>
 #include <mkkit/Jobs.h>
@@ -54,6 +56,39 @@ std::string buildLine(const std::string& output) {
     return line;
 }
 
+// Why a program didn't do its work: the line of its output that says so
+std::string programProblem(const std::string& output, int exitCode, const char* otherwise) {
+    if (output.find("Unknown option: --fixed-fps") != std::string::npos) return "the game was built with an engine before 0.9.75, which can't draw the same frames twice: build it with a newer one";
+    std::string found;
+    for (const std::string& line : mkcontract::splitLines(output))
+        for (const char* word : {"[FATAL]", "FATAL", "GOLDEN", "[ERROR]", "error:", "Error:", "Unknown option"})
+            if (line.find(word) != std::string::npos && line.find(" -> ") == std::string::npos) {
+                if (found.empty()) found = line;
+                break;
+            }
+    if (!found.empty()) return found;
+    return std::string(otherwise) + (exitCode ? " (exit code " + std::to_string(exitCode) + ")" : "");
+}
+
+// "" when the picture that was drawn is the approved one
+std::string pictureProblem(const RunTask& task, const std::string& output, int exitCode) {
+    std::string error;
+    Picture shot, approved;
+    if (exitCode != 0 || !mkcontract::pathExists(task.drawn)) return programProblem(output, exitCode, "no picture was drawn");
+    if (task.drawn != task.picture) {
+        std::error_code ec;
+        fs::rename(mkcontract::pathOf(task.drawn), mkcontract::pathOf(task.picture), ec); // over the last one
+        if (ec) return "cannot write " + task.picture;
+    }
+    removeFile(task.difference);
+    if (!loadPicture(task.picture, shot, error)) return error;
+    if (!mkcontract::pathExists(task.approved)) return "no approved picture yet: look at this one and approve it";
+    if (!loadPicture(task.approved, approved, error)) return error;
+    const PictureDiff diff = comparePictures(approved, shot, task.shot->tolerance, task.shot->ignored);
+    if (!diff.marked.rgba.empty() && !savePicture(task.difference, diff.marked, error)) return error;
+    return diff.problem;
+}
+
 template <typename T>
 std::vector<T> orOne(const std::vector<T>& values, T usual) { return values.empty() ? std::vector<T>{usual} : values; }
 
@@ -97,6 +132,94 @@ bool scenarioTask(const Project& project, const std::string& headless, const Tes
     out.retries = s.retries;
     if (out.repeat > 1 || out.soakSeconds > 0.0 || out.retries > 0) out.hashFolder = mkcontract::joinPath(work, "hashes");
     return true;
+}
+
+bool perfTask(const Project& project, const TestItem& item, const std::vector<BuildRecord>& builds, const RunSettings& s, RunTask& out, std::string& error) {
+    out = {};
+    out.id = item.id, out.file = item.file;
+    const std::vector<PerfTest> tests = readPerfTests(project);
+    const auto it = std::find_if(tests.begin(), tests.end(), [&](const PerfTest& t) { return t.name == item.name; });
+    const std::string game = gameExe(project), folder = mkcontract::joinPath(workFolder(project), "performance");
+    if (it == tests.end()) error = "qa/performance.txt has no run " + item.name;
+    else if (game.empty()) error = "the game isn't built (build/<os>/Release/bin)";
+    else {
+        std::error_code ec;
+        fs::create_directories(mkcontract::pathOf(folder), ec);
+        out.perf = std::make_shared<PerfTest>(*it);
+        out.picture = mkcontract::joinPath(folder, item.name + ".txt"); // the game's report of the last run
+        out.args = perfArgs(game, *it, out.picture);
+        out.repeat = std::max(it->runs, s.repeat);
+        out.timeoutSeconds = s.timeoutSeconds ? s.timeoutSeconds : static_cast<unsigned>(it->seconds + it->warmup) * 3 + 300;
+        const BuildRecord now = buildOf({}, headlessExe(project));
+        out.before = [builds, now = now.id, id = item.id, settings = it->settings()](const std::string& pc) { return perfBefore(builds, now, id, pc, settings); };
+        return true;
+    }
+    return false;
+}
+
+bool pictureTask(const Project& project, const TestItem& item, const RunSettings& s, RunTask& out, std::string& error) {
+    out = {};
+    out.id = item.id, out.file = item.file;
+    const std::vector<Shot> shots = readShots(project);
+    const auto it = std::find_if(shots.begin(), shots.end(), [&](const Shot& t) { return t.name == item.name; });
+    if (it == shots.end()) return error = "tests/golden/shots.txt has no shot " + item.name, false;
+    out.shot = std::make_shared<Shot>(*it);
+    out.picture = shotPicture(project, item.id);
+    out.approved = approvedPicture(project, item.name);
+    out.difference = diffPicture(project, item.id);
+    out.retries = s.retries;
+    out.repeat = std::max(1u, s.repeat);
+    out.soakSeconds = s.soakSeconds;
+    out.timeoutSeconds = s.timeoutSeconds ? s.timeoutSeconds : kPictureTimeout;
+    const fs::path folder = mkcontract::pathOf(out.picture).parent_path();
+    if (!it->game) {
+        const std::string renderer = sceneRenderer(project, item.backend);
+        if (renderer.empty()) return error = "a scene shot is drawn by MkRender, which isn't installed (get it in MkManager, or name its folder in MEALKIT_TOOLS)", false;
+        // One shot per program: MkRender saves <name>.png into a folder, so each gets its own
+        const std::string own = mkcontract::utf8Of(folder / mkcontract::pathOf("scene-" + mkcontract::utf8Of(mkcontract::pathOf(out.picture).stem())));
+        const std::string list = mkcontract::joinPath(own, "shots.txt");
+        if (!mkcontract::writeFile(list, it->line + "\n")) return error = "cannot write " + list, false;
+        out.drawn = mkcontract::joinPath(own, it->name + ".png");
+        out.args = {renderer, "--project", project.directory, "--render-golden", list, own};
+        return true;
+    }
+    const std::string game = gameExe(project, item.backend);
+    if (game.empty()) return error = "the game isn't built (build/<os>/Release/bin)", false;
+    if (const std::string engine = engineVersion(project); !engine.empty() && compareVersions(engine, "0.9.75") < 0)
+        return error = "pictures of the game need engine 0.9.75 or newer (this project has " + engine + ")", false;
+    std::error_code ec;
+    fs::create_directories(folder, ec);
+    out.drawn = out.picture;
+    out.args = {game, "--fixed-fps", "60", "--hidden", "--mute", "--no-mods", "--size", std::to_string(it->width), std::to_string(it->height), "--seed", std::to_string(it->seed), "--capture", out.picture};
+    if (it->frame) {
+        out.args.insert(out.args.end(), {"--frames", std::to_string(it->frame)});
+        if (!it->press.empty()) out.args.insert(out.args.end(), {"--ui-press", it->press});
+    } else {
+        const uint32_t tick = std::max(1u, tickOf(it->when, project.tickRate));
+        out.args.insert(out.args.end(), {std::to_string(tick), "--exit-tick", std::to_string(tick + 2)}); // the picture is drawn a frame later
+        if (it->inputs.empty()) out.args.push_back("--bot");
+        else {
+            const std::string recording = mkcontract::utf8Of((mkcontract::pathOf(project.directory) / "tests" / mkcontract::pathOf(it->inputs)).lexically_normal());
+            Entry entry;
+            Report report;
+            if (!fileEntry(recording, entry, error) || !loadReport(entry, report)) return error = "cannot read the recording " + recording, false;
+            if (report.recording.ticks < tick + 3) return error = "the recording has only " + std::to_string(report.recording.ticks) + " ticks", false;
+            out.args.insert(out.args.end(), {"--replay", recording});
+        }
+    }
+    if (!it->scene.empty()) out.args.insert(out.args.end(), {"--scene", it->scene});
+    return true;
+}
+
+bool itemTask(const Project& project, const TestItem& item, const std::vector<BuildRecord>& builds, const RunSettings& s, RunTask& out, std::string& error) {
+    if (item.kind == TestKind::Performance) return perfTask(project, item, builds, s, out, error);
+    if (item.kind == TestKind::Picture) return pictureTask(project, item, s, out, error);
+    const std::string headless = headlessExe(project);
+    if (!headless.empty()) return scenarioTask(project, headless, item, s, out, error);
+    out = {};
+    out.id = item.id, out.file = item.file;
+    error = "the game isn't built (build/<os>/Release/bin)";
+    return false;
 }
 
 RunTask mpTask(const Project& project, const MpCase& c, const RunSettings& s) {
@@ -209,6 +332,7 @@ TestResult runTask(const RunTask& task, const std::function<bool()>& stopRequest
     r.state = TestState::Running;
     const bool looking = task.repeat > 1 || task.soakSeconds > 0.0; // looks for a run that fails, else the first that passes is enough
     const Clock::time_point begin = Clock::now();
+    std::vector<PerfValues> perf;
     std::string firstHashes, lastHashes;
     double total = 0.0;
     unsigned tries = looking ? task.repeat : 1 + task.retries;
@@ -217,6 +341,7 @@ TestResult runTask(const RunTask& task, const std::function<bool()>& stopRequest
         std::vector<std::string> args = task.args;
         if (task.random && run == 0) args.push_back("--update-expected");
         std::string hashFile;
+        if (task.perf || task.shot) removeFile(task.shot ? task.drawn : task.picture); // an old one would pass for this run's
         if (!task.hashFolder.empty()) {
             std::error_code ec;
             fs::create_directories(mkcontract::pathOf(task.hashFolder), ec);
@@ -240,7 +365,17 @@ TestResult runTask(const RunTask& task, const std::function<bool()>& stopRequest
         bool passed;
         uint32_t checks = 0, failed = 0;
         std::vector<std::string> failures;
-        if (task.multiplayer) {
+        if (task.perf) {
+            PerfRun one;
+            passed = !limit && done.exitCode == 0 && parsePerfRun(done.output, readText(task.picture), one);
+            if (passed) perf.push_back(one.values), r.perf.pc = one.pc;
+            else failures.push_back(limit ? timeoutMessage(limit) : programProblem(done.output, done.exitCode, "the game ended without a benchmark"));
+        } else if (task.shot) {
+            const std::string problem = limit ? timeoutMessage(limit) : pictureProblem(task, done.output, done.exitCode);
+            passed = problem.empty();
+            checks = 1, failed = !passed;
+            if (!passed) failures.push_back(problem);
+        } else if (task.multiplayer) {
             const MpTestResult m = mpTestResult(done.output, done.exitCode, seconds, limit);
             passed = m.passed;
             if (!passed) failures.push_back(m.line);
@@ -265,12 +400,20 @@ TestResult runTask(const RunTask& task, const std::function<bool()>& stopRequest
         if (r.failedRuns == 0 || firstFailure) r.output = std::move(done.output), r.checks = checks, r.failed = failed, r.failures = std::move(failures);
         else if (!passed && !failures.empty() && failures.back().rfind("not the same twice", 0) == 0) r.failures.push_back(failures.back());
         if (!looking && passed) break;
-        if (task.random && !passed) break; // the seed is what counts
+        if ((task.random || task.perf) && !passed) break; // the seed is what counts; a benchmark that doesn't run won't the next time
         if (progress && (run + 1 < tries || task.soakSeconds > 0.0)) progress(r);
         if (stopRequested && stopRequested()) {
             stopped = true;
             break;
         }
+    }
+    if (task.perf && !stopped && r.failedRuns == 0) { // the runs together are the result
+        r.perf.values = middleValues(perf);
+        r.perfSettings = task.perf->settings();
+        r.failures = perfProblems(*task.perf, r.perf.values, task.before ? task.before(r.perf.pc) : std::vector<PerfValues>());
+        r.checks = static_cast<uint32_t>(r.perf.values.size()), r.failed = static_cast<uint32_t>(r.failures.size());
+        r.state = r.failures.empty() ? TestState::Passed : TestState::Failed;
+        return r;
     }
     const bool different = std::any_of(r.failures.begin(), r.failures.end(), [](const std::string& f) { return f.rfind("not the same twice", 0) == 0; });
     if (stopped && r.runs == 0) r.state = TestState::NotRun;
@@ -415,10 +558,10 @@ void Runner::wait() {
 void Runner::loop() {
     std::unique_lock<std::mutex> lock(m_mutex);
     for (;;) {
-        // The next one that may start now: mp_test only when nothing else runs, so scenarios behind it go first
+        // The next one that may start now: mp_test and the benchmarks only when nothing else runs, so scenarios behind it go first
         const auto pick = [this] {
             if (m_alone || m_running >= m_jobs) return m_waiting.end();
-            return std::find_if(m_waiting.begin(), m_waiting.end(), [this](const RunTask& t) { return !t.multiplayer || m_running == 0; });
+            return std::find_if(m_waiting.begin(), m_waiting.end(), [this](const RunTask& t) { return !t.alone() || m_running == 0; });
         };
         m_wake.wait(lock, [&] { return m_quit || pick() != m_waiting.end(); });
         if (m_quit) return;
@@ -426,7 +569,7 @@ void Runner::loop() {
         const RunTask task = std::move(*it);
         m_waiting.erase(it);
         ++m_running;
-        m_alone = task.multiplayer;
+        m_alone = task.alone();
         const unsigned stops = m_stops;
         lock.unlock();
         TestResult r = runTask(task, [this, stops] { return m_stops != stops; }, [this](const TestResult& between) {
@@ -435,7 +578,7 @@ void Runner::loop() {
         });
         lock.lock();
         --m_running;
-        if (task.multiplayer) m_alone = false;
+        if (task.alone()) m_alone = false;
         m_news.push_back(std::move(r));
         m_wake.notify_all();
         if (m_waiting.empty() && m_running == 0) m_idle.notify_all();

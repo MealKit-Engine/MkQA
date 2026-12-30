@@ -1,5 +1,6 @@
 #include "mkqa/Reports.h"
 #include "mkqa/Tests.h"
+#include "mkqa/Triage.h"
 
 #include "Inflate.h"
 
@@ -9,9 +10,11 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <system_error>
@@ -367,6 +370,7 @@ const char* kindName(Kind kind) {
     case Kind::Bug: return "bug";
     case Kind::Crash: return "crash";
     case Kind::Replay: return "replay";
+    case Kind::Desync: return "desync";
     }
     return "?";
 }
@@ -377,12 +381,31 @@ std::string stampOf(const std::string& name) {
     return parseStamp(name, stamp, n) ? stamp : std::string();
 }
 
+std::string timeStamp(const std::string& file) {
+    std::error_code ec;
+    const fs::file_time_type written = fs::last_write_time(mkcontract::pathOf(file), ec);
+    if (ec) return {};
+    const auto age = fs::file_time_type::clock::now() - written; // file times have a clock of their own
+    const std::time_t t = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now() - std::chrono::duration_cast<std::chrono::system_clock::duration>(age));
+    std::tm local{};
+#if defined(_WIN32)
+    localtime_s(&local, &t);
+#else
+    localtime_r(&t, &local);
+#endif
+    char text[32];
+    std::strftime(text, sizeof(text), "%Y-%m-%d %H:%M", &local);
+    return text;
+}
+
 void sortEntries(std::vector<Entry>& entries) {
     const auto key = [](const Entry& e) {
         std::string stamp;
         uint32_t n = 0;
         parseStamp(e.name, stamp, n);
-        return std::pair(e.name.substr(0, std::min(e.name.size(), kStampLength)), n);
+        std::string name = e.name;
+        if (e.kind == Kind::Desync && e.stamp.size() == kStampLength) name = e.stamp, name[10] = '_', name[13] = '-'; // its name has no time
+        return std::pair(name.substr(0, std::min(name.size(), kStampLength)), n);
     };
     std::vector<std::pair<std::pair<std::string, uint32_t>, Entry>> all;
     for (Entry& e : entries) {
@@ -394,11 +417,70 @@ void sortEntries(std::vector<Entry>& entries) {
     for (auto& [k, e] : all) entries.push_back(std::move(e));
 }
 
-std::vector<Entry> listEntries(const std::string& gameFolder) {
+namespace {
+void addDesyncs(std::vector<Entry>& out, const std::string& folder) {
+    std::error_code ec;
+    for (fs::directory_iterator it(mkcontract::pathOf(folder), ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code failed;
+        const std::string name = mkcontract::utf8Of(it->path().stem());
+        const size_t player = name.rfind("_p");
+        if (!it->is_regular_file(failed) || it->path().extension() != ".txt" || name.rfind("desync_", 0) != 0 || player == std::string::npos ||
+            name.find_first_not_of("0123456789", player + 2) != std::string::npos || name.size() == player + 2)
+            continue;
+        Entry e;
+        e.kind = Kind::Desync;
+        e.path = mkcontract::utf8Of(it->path());
+        e.parts = {e.path};
+        e.name = name.substr(0, player);
+        e.stamp = timeStamp(e.path);
+        e.bytes = static_cast<uint64_t>(it->file_size(failed));
+        out.push_back(std::move(e));
+    }
+}
+} // namespace
+
+void joinDesyncs(std::vector<Entry>& entries) {
+    std::vector<Entry> out;
+    std::unordered_map<std::string, size_t> known;
+    const auto file = [](const std::string& path) { return path.substr(path.find_last_of("/\\") + 1); };
+    for (Entry& e : entries) {
+        const auto it = e.kind == Kind::Desync ? known.find(e.name) : known.end();
+        if (it == known.end()) {
+            if (e.kind == Kind::Desync) known[e.name] = out.size();
+            out.push_back(std::move(e));
+            continue;
+        }
+        Entry& one = out[it->second];
+        for (std::string& part : e.parts) // the same player's from here and from the shared folder: one is enough
+            if (std::none_of(one.parts.begin(), one.parts.end(), [&](const std::string& p) { return file(p) == file(part); })) one.parts.push_back(std::move(part));
+        if (one.from.empty()) one.from = e.from;
+        one.stamp = std::max(one.stamp, e.stamp);
+    }
+    for (Entry& e : out) {
+        if (e.kind != Kind::Desync) continue;
+        std::sort(e.parts.begin(), e.parts.end(), [&](const std::string& a, const std::string& b) {
+            const std::string x = file(a), y = file(b);
+            return x.size() != y.size() ? x.size() < y.size() : x < y; // p2 before p10
+        });
+        e.path = e.parts[0];
+        e.bytes = 0;
+        for (const std::string& p : e.parts) {
+            std::error_code ec;
+            const auto size = fs::file_size(mkcontract::pathOf(p), ec);
+            if (!ec) e.bytes += static_cast<uint64_t>(size);
+        }
+    }
+    entries = std::move(out);
+}
+
+std::vector<Entry> listEntries(const std::string& gameFolder, const std::string& project) {
     std::vector<Entry> all;
     addFolder(all, mkcontract::joinPath(gameFolder, "bugreports"), ".zip", Kind::Bug);
     addFolder(all, mkcontract::joinPath(gameFolder, "crash"), ".zip", Kind::Crash);
     addFolder(all, mkcontract::joinPath(gameFolder, "replays"), ".rec", Kind::Replay);
+    addDesyncs(all, mkcontract::joinPath(gameFolder, "desync"));
+    if (!project.empty()) addDesyncs(all, mkcontract::utf8Of(mkcontract::pathOf(project) / "build" / "desync"));
+    joinDesyncs(all);
     sortEntries(all);
     return all;
 }
@@ -414,8 +496,19 @@ bool fileEntry(const std::string& path, Entry& out, std::string& error) {
     std::string extension = mkcontract::utf8Of(p.extension());
     for (char& c : extension)
         if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    if (extension == ".txt") { // one dump brings the others of its desync that lie beside it
+        std::vector<Entry> all;
+        addDesyncs(all, mkcontract::utf8Of(fs::absolute(p, ec).parent_path()));
+        const std::string name = mkcontract::utf8Of(p.stem());
+        std::erase_if(all, [&](const Entry& e) { return name.rfind(e.name + "_p", 0) != 0; });
+        joinDesyncs(all);
+        if (!all.empty()) {
+            out = std::move(all[0]);
+            return true;
+        }
+    }
     if (extension != ".rec" && extension != ".zip") {
-        error = "not a recording (.rec) or a report (.zip)";
+        error = "not a recording (.rec), a report (.zip) or a desync dump (desync_....txt)";
         return false;
     }
     out.path = path;
@@ -445,6 +538,7 @@ std::string Report::summaryText() const {
     for (const auto& [k, v] : info) s += k + " = " + v + "\n";
     if (recording.valid)
         s += "recording = " + std::to_string(recording.players) + " player(s), " + std::to_string(recording.ticks) + " tick(s)\n";
+    if (!dumps.empty()) s += "\n" + desyncText(desync);
     if (!crash.empty()) s += "\n" + crash.substr(0, crash.find("\nstack:")) + "\n";
     if (!stack.frames.empty()) s += "\ncall stack:\n" + stackText(stack);
     return s;
@@ -463,6 +557,23 @@ bool loadReport(const Entry& entry, Report& out) {
         out.recording = readRecording(bytes);
         if (!out.recording.valid) out.error = out.recording.error;
         return out.recording.valid;
+    }
+    if (entry.kind == Kind::Desync) {
+        for (const std::string& part : entry.parts) {
+            DesyncDump d;
+            if (readDesyncDump(part, d, out.error)) out.dumps.push_back(std::move(d));
+        }
+        if (out.dumps.empty()) return false;
+        out.error.clear(); // one that can't be read leaves the others
+        std::stable_sort(out.dumps.begin(), out.dumps.end(), [](const DesyncDump& a, const DesyncDump& b) { return a.player < b.player; });
+        out.desync = compareDumps(out.dumps);
+        const uint32_t tick = out.desync.tick >= 0 ? static_cast<uint32_t>(out.desync.tick) : out.dumps[0].tick;
+        std::string players;
+        for (const DesyncDump& d : out.dumps) players += (players.empty() ? "" : ", ") + std::to_string(d.player);
+        out.info = {{"tick", std::to_string(tick)}, {"dumps of players", players}, {"seed", std::to_string(out.dumps[0].seed)}, {"content", out.dumps[0].content}};
+        const std::string field = firstField(out.desync);
+        out.desyncSite = (field.empty() ? std::string("desync") : field) + " at tick " + std::to_string(tick);
+        return true;
     }
     std::vector<ZipEntry> files;
     std::vector<uint8_t> dump;
@@ -671,8 +782,25 @@ bool editorFile(const Report& report, std::string& path, std::string& error) {
     return false;
 }
 
-std::vector<std::string> editorReplayArgs(const std::string& editor, const Project& project, const std::string& file) {
-    return {editor, "--project", project.directory, "--replay", file};
+std::vector<std::string> editorReplayArgs(const std::string& editor, const Project& project, const std::string& file, uint32_t tick) {
+    std::vector<std::string> args = {editor, "--project", project.directory, "--replay", file};
+    if (tick) args.push_back("--replay-tick"), args.push_back(std::to_string(tick));
+    return args;
+}
+
+std::string engineVersion(const Project& project) {
+    std::string version;
+    mkcontract::readFile(mkcontract::joinPath(project.engine, "VERSION"), version);
+    return mkcontract::trim(version);
+}
+bool opensAtTick(const Project& project) { return compareVersions(engineVersion(project), "0.9.75") >= 0; }
+
+size_t recordingOf(const std::vector<Report>& reports, const Report& desync) {
+    if (desync.dumps.empty()) return std::string::npos;
+    const uint32_t tick = static_cast<uint32_t>(std::strtoul(desync.value("tick").c_str(), nullptr, 10));
+    for (size_t i = 0; i < reports.size(); ++i) // newest first
+        if (reports[i].recording.valid && reports[i].recording.seed == desync.dumps[0].seed && reports[i].recording.ticks > tick) return i;
+    return std::string::npos;
 }
 
 } // namespace mkqa

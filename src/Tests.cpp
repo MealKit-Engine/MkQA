@@ -63,7 +63,10 @@ std::string buildRoot(const Project& project) {
 }
 
 std::string headlessExe(const Project& project) { return releaseBin(project, projectName(project) + "_headless" + kExe); }
-std::string gameExe(const Project& project) { return releaseBin(project, projectName(project) + kExe); }
+std::string gameExe(const Project& project, const std::string& backend) {
+    const std::string file = projectName(project) + kExe;
+    return backend.empty() ? releaseBin(project, file) : builtFile(buildRoot(project), "Vulkan", "bin/" + file);
+}
 
 std::string newerSource(const Project& project, const std::string& exe) {
     std::error_code ec;

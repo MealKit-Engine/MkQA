@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <utility>
 
@@ -26,6 +27,7 @@ ImVec4 kindColor(Kind kind) {
     case Kind::Bug: return mkkit::warning();
     case Kind::Crash: return mkkit::danger();
     case Kind::Replay: return mkkit::accent();
+    case Kind::Desync: return mkkit::danger();
     }
     return ImVec4(1, 1, 1, 1);
 }
@@ -38,7 +40,7 @@ void kindPicture(ImDrawList& draw, ImVec2 min, float size, Kind kind, bool iconF
         draw.AddCircleFilled(ImVec2(min.x + size * 0.5f, min.y + size * 0.5f), size * 0.15f, color);
         return;
     }
-    const char* glyph = kind == Kind::Bug ? kIconBug : kind == Kind::Crash ? kIconWarning : kIconPlay;
+    const char* glyph = kind == Kind::Bug ? kIconBug : kind == Kind::Crash ? kIconWarning : kind == Kind::Desync ? kIconCompare : kIconPlay;
     const ImVec2 text = ImGui::CalcTextSize(glyph);
     draw.AddText(ImVec2(min.x + (size - text.x) * 0.5f, min.y + (size - text.y) * 0.5f), color, glyph);
 }
@@ -92,6 +94,7 @@ const char* kindLabel(Kind kind) {
     case Kind::Bug: return tr("Bug report");
     case Kind::Crash: return tr("Crash");
     case Kind::Replay: return tr("Replay");
+    case Kind::Desync: return tr("Desync");
     }
     return "?";
 }
@@ -111,7 +114,7 @@ void App::refresh() {
         Scan scan;
         scan.project = project;
         scan.shared = shared ? listShared(sharedFolder) : std::move(others);
-        std::vector<Entry> own = folder.empty() ? std::vector<Entry>() : listEntries(folder);
+        std::vector<Entry> own = folder.empty() ? std::vector<Entry>() : listEntries(folder, project);
         scan.entries = scan.shared.empty() ? std::move(own) : mergeEntries(std::move(own), scan.shared, userAtPc());
         std::vector<Entry> all = scan.entries;
         if (file) all.push_back(*file);
@@ -252,9 +255,9 @@ void App::select(int index) {
 
 bool App::shown(const Report& r) const {
     const Kind kind = r.entry.kind;
-    if ((kind == Kind::Bug && !m_showBug) || (kind == Kind::Crash && !m_showCrash) || (kind == Kind::Replay && !m_showReplay)) return false;
+    if ((kind == Kind::Bug && !m_showBug) || (kind == Kind::Crash && !m_showCrash) || (kind == Kind::Replay && !m_showReplay) || (kind == Kind::Desync && !m_showDesync)) return false;
     const std::string haystack = r.entry.name + " " + r.value("note") + " " + r.value("scene") + " " + r.value("gameVersion") + " " +
-                                 r.value("engine") + " " + r.value("commit") + " " + r.crashSite + " " + r.entry.from;
+                                 r.value("engine") + " " + r.value("commit") + " " + r.crashSite + " " + r.desyncSite + " " + r.entry.from;
     const size_t index = static_cast<size_t>(&r - m_reports.data());
     const GroupTriage& decided = m_decided[index];
     const Triage& triage = m_triage[decided.from];
@@ -280,6 +283,10 @@ void App::drawReportsPanel() {
         form::chip(tr("Crashes"), &m_showCrash);
         ImGui::SameLine();
         form::chip(tr("Replays"), &m_showReplay);
+        if (std::any_of(m_reports.begin(), m_reports.end(), [](const Report& r) { return r.entry.kind == Kind::Desync; })) {
+            ImGui::SameLine();
+            form::chip(tr("Desyncs"), &m_showDesync);
+        }
         if (std::any_of(m_same.begin(), m_same.end(), [](const CrashGroup& same) { return same.count > 1; })) {
             ImGui::SameLine();
             form::chip(tr("Group crashes"), &m_groupCrashes);
@@ -325,6 +332,7 @@ void App::drawList() {
         if (r.error.empty() && kind == Kind::Replay)
             detail = trf("%s, %u player(s), %u s", when.c_str(), r.recording.players, r.recording.ticks / std::max(1u, m_project.tickRate));
         else if (r.error.empty() && !r.value("tick").empty()) detail = trf("%s, tick %s", when.c_str(), r.value("tick").c_str());
+        if (kind == Kind::Desync && r.loaded && r.error.empty()) detail = trf("%s, dumps of %u player(s)", when.c_str(), static_cast<unsigned>(r.dumps.size()));
         if (!r.entry.from.empty() && r.entry.from != "?") detail += ", " + r.entry.from;
         const GroupTriage& decided = m_decided[i];
         const Triage& triage = m_triage[decided.from];
@@ -340,7 +348,7 @@ void App::drawList() {
         if (!triage.done() && !triage.owner.empty()) state += (state.empty() ? "" : ", ") + triage.owner;
         ImGui::PushID(static_cast<int>(i));
         const mkkit::ListRowResult row = mkkit::listRow({.id = "report",
-                                                         .name = !note.empty() ? note : !r.crashSite.empty() ? r.crashSite : std::string(kindLabel(kind)),
+                                                         .name = !note.empty() ? note : !r.crashSite.empty() ? r.crashSite : !r.desyncSite.empty() ? r.desyncSite : std::string(kindLabel(kind)),
                                                          .detail = detail,
                                                          .state = state,
                                                          .stateColor = stateColor,
@@ -355,6 +363,7 @@ void App::drawList() {
             select(static_cast<int>(i)); // the commands act on the selected report
             mkkit::Commands& c = m_shell.commands;
             c.menuItem("Open in Editor", false, kIconLaunch);
+            c.menuItem("Open at Tick");
             c.menuItem("Save as Scenario");
             c.menuItem("Copy Info", false, kIconCopy);
             c.menuItem("Show File", false, kIconFolderOpen);
@@ -393,17 +402,19 @@ void App::drawDetail() {
         ImGui::TextDisabled("%s", tr("Reading the report..."));
         return;
     }
-    const bool playable = r.recording.valid;
-    ImGui::BeginDisabled(!playable);
-    if (iconButton(kIconLaunch, tr("Open in Editor"), playable ? tr("Plays the recording in the editor and pauses where the report was made")
-                                                               : tr("This report has no input recording (made outside a match)"))) openInEditor(r);
+    const bool desync = r.entry.kind == Kind::Desync;
+    ImGui::BeginDisabled(!playable(r));
+    if (iconButton(kIconLaunch, tr("Open in Editor"), playable(r) ? desync ? tr("Opens the recording of that match in the editor, at the first tick that differs") : tr("Plays the recording in the editor and pauses where the report was made")
+                                                      : desync ? tr("There is no recording of that match in the list") : tr("This report has no input recording (made outside a match)"))) openInEditor(r);
     ImGui::EndDisabled();
-    ImGui::SameLine();
-    ImGui::BeginDisabled(!playable);
-    if (mkkit::actionButton(kIconSave, tr("Save as Scenario"), {.primary = true, .iconFont = iconFont})) saveAsScenario(r);
-    ImGui::EndDisabled();
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-        ImGui::SetTooltip("%s", tr("Turns the recording into a scenario test in the project's tests/ folder, with every state value at the report's tick as checks. Keep the checks that show the bug."));
+    if (!desync) {
+        ImGui::SameLine();
+        ImGui::BeginDisabled(!r.recording.valid);
+        if (mkkit::actionButton(kIconSave, tr("Save as Scenario"), {.primary = true, .iconFont = iconFont})) saveAsScenario(r);
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("%s", tr("Turns the recording into a scenario test in the project's tests/ folder, with every state value at the report's tick as checks. Keep the checks that show the bug."));
+    }
     ImGui::SameLine();
     if (iconButton(kIconCopy, tr("Copy Info"), tr("The report as text, for an issue tracker"))) copyInfo(r);
     ImGui::SameLine();
@@ -424,6 +435,11 @@ void App::drawDetail() {
     if (!r.error.empty()) {
         ImGui::TextColored(mkkit::danger(), "%s", trf("Cannot read: %s", r.error.c_str()).c_str());
         return;
+    }
+    drawOpenAtTick(r);
+    if (desync) {
+        ImGui::Spacing();
+        ImGui::TextWrapped("%s", r.desyncSite.c_str());
     }
     if (!r.value("note").empty()) {
         ImGui::Spacing();
@@ -466,7 +482,7 @@ void App::drawDetail() {
             std::snprintf(seed, sizeof(seed), "%llu", static_cast<unsigned long long>(r.recording.seed));
             row(tr("recording"), trf("%u player(s), %u tick(s) (%.1f s), seed %s", r.recording.players, r.recording.ticks,
                                     static_cast<double>(r.recording.ticks) / std::max(1u, m_project.tickRate), seed));
-        } else if (r.entry.kind != Kind::Replay) {
+        } else if (r.entry.kind != Kind::Replay && !desync) {
             row(tr("recording"), tr("none (made outside a match)"));
         }
         if (r.hasDump) row("crash.dmp", sizeText(r.dumpBytes));
@@ -480,6 +496,10 @@ void App::drawDetail() {
         const float scale = std::min(1.0f, w / std::max(1.0f, m_shotW));
         if (m_shot) ImGui::Image(reinterpret_cast<ImTextureID>(m_shot), ImVec2(m_shotW * scale, m_shotH * scale));
         else mkkit::spinner();
+        ImGui::EndTabItem();
+    }
+    if (desync && ImGui::BeginTabItem(tr("What differs"))) {
+        drawDesync(r);
         ImGui::EndTabItem();
     }
     if (!r.stack.frames.empty() && ImGui::BeginTabItem(tr("Call stack"))) {
@@ -729,8 +749,85 @@ void App::openDump(const Report& r) {
     else if (!SDL_OpenURL(("file:///" + path).c_str())) setStatus(trf("No program opens %s", path.c_str()), true);
 }
 
-void App::openInEditor(const Report& report) {
-    if (!report.recording.valid) return;
+const Report* App::playable(const Report& report) const {
+    if (report.entry.kind != Kind::Desync) return report.recording.valid ? &report : nullptr;
+    const size_t at = recordingOf(m_reports, report);
+    return at == std::string::npos || !m_opensAtTick ? nullptr : &m_reports[at];
+}
+
+void App::drawOpenAtTick(const Report& r) {
+    const Report* recorded = playable(r);
+    if (!recorded || !m_opensAtTick) return;
+    const int last = static_cast<int>(recorded->recording.ticks);
+    if (m_openTickOf != r.entry.path) {
+        m_openTickOf = r.entry.path;
+        const long at = std::strtol(r.value("tick").c_str(), nullptr, 10);
+        m_openTick = at > 0 ? static_cast<int>(std::min<long>(at, last)) : last;
+    }
+    const float width = form::label(tr("Tick"), trf("Of the recording's %d. The editor goes there as fast as it can and pauses", last).c_str());
+    const float button = mkkit::actionButtonWidth(kIconLaunch, tr("Open at Tick"), {.iconFont = iconFont});
+    ImGui::SetNextItemWidth(std::max(width - button - ImGui::GetStyle().ItemSpacing.x, ImGui::GetFontSize() * 6.0f));
+    if (ImGui::InputInt("##opentick", &m_openTick, 1, m_project.tickRate ? static_cast<int>(m_project.tickRate) : 30)) m_openTick = std::clamp(m_openTick, 1, std::max(1, last));
+    ImGui::SameLine();
+    if (mkkit::actionButton(kIconLaunch, tr("Open at Tick"), {.iconFont = iconFont})) openInEditor(r, static_cast<uint32_t>(std::max(1, m_openTick)));
+}
+
+void App::drawDesync(const Report& r) {
+    const DesyncDiff& d = r.desync;
+    if (d.players.size() < 2) {
+        ImGui::TextWrapped("%s", trf("Only the dump of player %u is here. The other players' files are on their PCs, in the game's desync folder: send them to the shared folder, or copy them beside this one.",
+                                     r.dumps.empty() ? 0u : r.dumps[0].player).c_str());
+        return;
+    }
+    if (d.tick < 0) ImGui::TextWrapped("%s", trf("The hashes of the %u ticks all dumps have are the same: the players parted before or after them.", static_cast<unsigned>(d.commonTicks)).c_str());
+    for (const std::string& n : d.notes) ImGui::TextColored(mkkit::warning(), "%s", n.c_str());
+    if (!d.odd.empty()) {
+        std::string who;
+        for (const uint32_t p : d.odd) who += (who.empty() ? "" : ", ") + std::to_string(p);
+        ImGui::TextWrapped("%s", trf("Not like the others: player %s", who.c_str()).c_str());
+    }
+    std::vector<const DesyncValue*> rows;
+    for (const std::vector<DesyncValue>* list : {&d.state, &d.physics})
+        for (const DesyncValue& v : *list)
+            if (contains(v.path, m_desyncFilter)) rows.push_back(&v);
+    mkkit::searchField("##desyncfilter", tr("Search field"), m_desyncFilter, sizeof(m_desyncFilter), {.shown = static_cast<int>(rows.size()), .total = static_cast<int>(d.state.size() + d.physics.size())});
+    if (rows.empty()) {
+        if (m_desyncFilter[0]) mkkit::noMatches();
+        else mkkit::emptyState(tr("No value in the dumps differs. The state at the tick before may say more: open the recording there."));
+        return;
+    }
+    const int columns = static_cast<int>(d.players.size()) + 1;
+    if (!ImGui::BeginTable("##differs", columns, ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_Resizable)) return;
+    ImGui::TableSetupScrollFreeze(0, 1);
+    ImGui::TableSetupColumn(tr("Field"), 0, 2.0f);
+    for (const uint32_t p : d.players) ImGui::TableSetupColumn(trf("Player %u", p).c_str(), 0, 1.5f);
+    ImGui::TableHeadersRow();
+    ImGuiListClipper clipper;
+    clipper.Begin(static_cast<int>(rows.size()));
+    while (clipper.Step())
+        for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
+            const DesyncValue& v = *rows[static_cast<size_t>(i)];
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(v.path.c_str());
+            ImGui::SetItemTooltip("%s", v.path.c_str());
+            for (size_t p = 0; p < v.values.size(); ++p) {
+                ImGui::TableNextColumn();
+                const bool odd = std::find(d.odd.begin(), d.odd.end(), d.players[p]) != d.odd.end();
+                if (v.values[p].empty()) ImGui::TextDisabled("%s", tr("not there"));
+                else if (odd) ImGui::TextColored(mkkit::danger(), "%s", v.values[p].c_str());
+                else ImGui::TextUnformatted(v.values[p].c_str());
+                if (!v.values[p].empty()) ImGui::SetItemTooltip("%s", v.values[p].c_str());
+            }
+        }
+    ImGui::EndTable();
+}
+
+void App::openInEditor(const Report& picked, uint32_t tick) {
+    const Report* recorded = playable(picked);
+    if (!recorded) return;
+    const Report& report = *recorded;
+    if (!tick && picked.entry.kind == Kind::Desync) tick = static_cast<uint32_t>(std::strtoul(picked.value("tick").c_str(), nullptr, 10));
     const std::string editor = editorExe(m_project.engine);
     if (editor.empty()) {
         setStatus(trf("The editor isn't built in %s (build\\<os>\\Editor\\bin)", m_project.engine.c_str()), true);
@@ -741,7 +838,7 @@ void App::openInEditor(const Report& report) {
         setStatus(trf("Cannot open %s: %s", report.entry.name.c_str(), error.c_str()), true);
         return;
     }
-    const std::vector<std::string> args = editorReplayArgs(editor, m_project, file);
+    const std::vector<std::string> args = editorReplayArgs(editor, m_project, file, tick);
     std::vector<const char*> argv;
     for (const std::string& a : args) argv.push_back(a.c_str());
     argv.push_back(nullptr);
