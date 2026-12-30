@@ -1,6 +1,6 @@
 # MkQA
 
-A QA tool for games made with the [MealKit engine](https://github.com/MealKit-Engine/MealKit). It shows a game's bug reports, crash reports and replays in one list and opens any of them in MkEditor, which plays the recording and pauses where the report was made. It keeps what a team decides about them, runs and edits the project's tests, turns a report into a test, and shows what broke since the last build.
+A QA tool for games made with the [MealKit engine](https://github.com/MealKit-Engine/MealKit). It shows a game's bug reports, crash reports and replays in one list and opens any of them in MkEditor, which plays the recording and pauses where the report was made. It keeps what a team decides about them, runs and edits the project's tests, turns a report into a test, and shows what broke since the last build. Performance tests watch how fast the game is, picture tests what it looks like, and the dumps of a multiplayer desync are compared here.
 
 > **Beta (v0.x).** MealKit is under active development: APIs and file formats may change between versions, and projects are moved forward with the upgrade tool. Feedback and bug reports are welcome.
 
@@ -15,6 +15,7 @@ The game writes these files into its per-game user folder (`%LOCALAPPDATA%\<proj
 | `bugreports/` | `YYYY-MM-DD_HH-MM.zip`: `info.txt`, `log.txt`, `screenshot.png`, `replay.rec` | F9 in the game |
 | `crash/` | `YYYY-MM-DD_HH-MM.zip`: `info.txt`, `crash.txt`, `log.txt`, `crash.dmp`, `replay.rec` | the next run after a crash |
 | `replays/` | `YYYY-MM-DD_HH-MM.rec` | every finished match (project setting `keepReplays`) |
+| `desync/` | `desync_<seed>_t<tick>_p<player>.txt` | every player of a match that is no longer the same everywhere; during development in the project's `build/desync/` |
 
 ## Screen
 
@@ -26,6 +27,7 @@ The game writes these files into its per-game user folder (`%LOCALAPPDATA%\<proj
 - **What we know**: status (new, open, fixed, closed), the version with the fix, owner, issue, a note and attached files (a picture, a video, a save). For a crash that came several times it counts for all of them. When a crash that was fixed comes from that version or a later one, its row says **came back**. **Done** hides what is fixed or closed.
 - **Buttons**:
   - **Open in Editor**: runs `<engine>\build\<os>\Editor\bin\MkEditor.exe --project <project> --replay <file>`. Double-clicking a list row does the same. The engine reads only the zips it wrote, so the editor gets a copy (in the temp folder) of a report that was packed again.
+  - **Open at Tick**: the editor goes to that tick of the recording as fast as it can and pauses (engine 0.9.75).
   - **Copy Info**: copies the report info as text for an issue tracker.
   - **Show File**: opens the folder that holds the file.
   - **Save as Scenario**: copies the recording to the project's `tests/<kind>_<name>.rec` and writes `tests/<kind>_<name>.scenario` that runs to the report's tick. The game's headless build then fills in one `==` check per top-level state value (`--update-expected`); keep the checks that show the bug.
@@ -33,6 +35,7 @@ The game writes these files into its per-game user folder (`%LOCALAPPDATA%\<proj
   - **Send to Shared Folder**: a copy for the others (below).
   - **Open Dump in Debugger**: `crash.dmp` (Windows) with the program and symbols of its build beside it.
   - **Delete**: moves the report and what belongs to it to the system's trash.
+- **A desync** is one row, however many players' dumps there are, also when they come from several PCs through the shared folder. Its name is the first thing that differs (`slots[1].falls at tick 812`). The detail lists every state field and body that differs with each player's value; with three dumps or more the player who is alone is red. **Open in Editor** plays the recording of that match (found by its seed among the replays and reports) at that tick.
 - **A crash of a suite tool** (MkFx, MkUI, MkAudio, MkRender or MkQA itself): the tool says so at its next start, and a click on that notice shows the report here with the tool's version, the place and the stack. The report stays on this computer; nothing is sent.
 - **Tests page**: the project's `tests/*.scenario`, all, those of a suite or tag, or those that match a word. **Run All** runs the shown ones, several at once; the gear sets how many, how often a failed one runs again, repeats and soak minutes. When the game's or the engine's code changed after the last build, the page says so and names a changed file: the tests would run the old game. **Export Results...** writes a JUnit XML file (a test that did not run is marked skipped). Everything runs in the background, with its time and [Stop]. It needs the game's Release build (`build\<os>\Release\bin\<name>_headless.exe`, `<name>.exe`; for the engine's reference samples, the engine's build folder).
   - **Flaky**: failed first, passed on another try. It doesn't fail the run, but it stays visible in the list and the history.
@@ -40,6 +43,9 @@ The game writes these files into its per-game user folder (`%LOCALAPPDATA%\<proj
   - **Random input**: every player holds random buttons, new ones every now and then. Fails when the game crashes, hangs or doesn't come out the same twice. The failing recording stays in `build/mkqa/random/`; the seed gives the same input again.
   - **Multiplayer test**: the engine's `tools/mp_test.ps1` for every combination of clients, lag, jitter and loss.
 - **A test**: its scene, seed, recording, ticks, tags and checks, edited in place with undo; **...** beside a field lists the game's state with its values at that tick, also of a recording. **Update Expected** rewrites the `==` values. **Builds** shows how it went in every build so far.
+- **New Test...** adds a picture or a performance test (below) with a name, a tick, a scene or a camera.
+- **A performance test** plays the game's `--benchmark` match, by default three times, and takes the middle of each value: frame time, the 1% worst frames, tick time, GPU time, memory, load time. It fails over a budget, or when a value is 20% more than usual. Usual is the middle of the last five passing builds on the same PC with the same settings; other PCs are never compared. **Accept as Usual** starts from the last numbers, for a game that does more on purpose. A chart per value shows the builds. These tests run one at a time.
+- **A picture test** draws a shot and compares it with the approved picture in `tests/golden/`: side by side, with a slider, or only the difference. **Approve Picture** makes the last one the right one, **Approve All New Pictures** (Tests menu) every one that differs. The game draws its own shots with `--fixed-fps` (engine 0.9.75), so nothing depends on how fast the PC is; MkRender draws the shots of a scene. On Windows a second MkRender or game build with Vulkan gets its own tests, `picture <name> [vulkan]`.
 - **Checklists**: what people check by hand, with who found what in which build.
 - **Build History**: what broke, was fixed or got slower in the last build, and every test over the builds. **Export Build History...** writes it as one HTML page.
 
@@ -76,6 +82,37 @@ In a scenario, MkQA's own lines are comments, so the engine runs the file as bef
 
 `param` gives one run per value of `seed`, `scene`, `ticks` or `inputs`; several lines give every combination.
 
+`qa/performance.txt`, for performance tests:
+
+```
+@format qa-performance 1
+run arena scene scenes/arena.scene seconds 10
+run menu_heavy seconds 5 size 1920x1080 quality 2 runs 5
+# for every run, or for one: frame, p99, worst, tick, gpu (ms), memory, gpumemory (MB), load (ms), allocations
+budget frame 16.6
+budget arena memory 800
+# how much more than usual fails, in percent (20; 0: only the budgets)
+slower menu_heavy 30
+```
+
+`tests/golden/shots.txt`, for picture tests, with the approved `<name>.png` beside it (`<name>@macos.png` where one system draws it differently):
+
+```
+# a scene from a fixed camera, drawn by MkRender: <name> <scene> x y z yaw pitch [pbr|toon|unlit]
+arena scenes/arena.scene 0 6 -14 0 -20
+# the game at a tick; the bot plays, or a recording from tests/
+game start tick 2s seed 1 size 1280x720
+game goal tick 540 inputs goal.rec
+# its menus after so many frames, with buttons pressed on the way
+game settings frame 120 press 60:settings
+# how far a color may be off (of 255) and how much of the picture may be (percent); parts that are never the same
+tolerance 8 0.5
+tolerance settings 2 0.1
+ignore settings 1040 680 240 40
+```
+
+Graphics cards draw a little differently, so pictures are best approved on the PC (or CI machine) that compares them.
+
 `qa/checklists/<name>.txt` has a `# title`, `## section` lines and `- item` lines. Answers are added to `<name>.results`, one line each. What is known about a report is in `<report>.qa.txt` beside it, attached files in `<report>.files/`.
 
 **Symbols**: every Export of the engine (0.9.66) keeps them in `build/symbols/<build id>/` of the build root. Keep that folder, or copy it to a share, for as long as people play the build. Names that were found once are kept on this PC.
@@ -89,7 +126,7 @@ build.bat install    :: also copy to %LOCALAPPDATA%\MealKit\tools\qa (the editor
 
 Other systems: `cmake -S . -B build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build/linux && ctest --test-dir build/linux` (`build/<os>`: `linux`, `macos`).
 
-Command line: `MkQA [--project <folder>] [--select <report name>] [--file <file>] [--tests] [--lang <code>]`. `--file` shows one recording (`.rec`) or report (`.zip`) from anywhere: relative to the project's `assets/` or to the project, or a full path; without `--project` the project is the one the file is in.
+Command line: `MkQA [--project <folder>] [--select <report name>] [--file <file>] [--tests] [--lang <code>]`. With `--tests` the Tests page is in front and `--select` names a test. `--file` shows one recording (`.rec`), report (`.zip`) or desync dump (`.txt`) from anywhere: relative to the project's `assets/` or to the project, or a full path; without `--project` the project is the one the file is in.
 
 Without a window:
 
@@ -97,7 +134,7 @@ Without a window:
 MkQA --list                          the reports, with each crash's place, how often it came and its status
 MkQA --show <report>                 one report with its call stack
      --files <folder>                also its screenshot.png, log.txt and replay.rec, there
-MkQA --open <report>                 Open in Editor
+MkQA --open <report> [--tick <N or 2.5s>]   Open in Editor, or Open at Tick
 MkQA --issue <report>                title, text and address of a GitHub issue; sends nothing
 MkQA --make-scenario <report>        Save as Scenario
 MkQA --fields                        the state's fields a check can name, with their values
@@ -110,8 +147,12 @@ MkQA --run-tests [...]               exit code 1 on a failure
      --test a,b  --tag smoke,-slow  --suite quick          which ones (--test: a part of the name)
      --jobs N  --retry N  --fail-on-flaky  --repeat N  --soak 10m  --timeout <seconds>   (600 s for a scenario)
      --random N [--seed N] [--players N] [--ticks N] [--scene <file>]
+     --performance  --pictures                             these too: they need a screen (xvfb-run on a Linux server).
+                                                           --tag performance or --test "picture start" runs only those
      --mp-test [--clients 1,3] [--lag 0,80] [--jitter 0,20] [--loss 0,2] [--ticks N]
      --junit <file.xml>  --html <file>  --results <folder>  --no-results
+MkQA --approve <name>,... | all      Approve Picture, for the pictures the last run drew
+MkQA --accept-performance <name>,... Accept as Usual
 MkQA --history [--results <folder>] [--html <file>]        the builds so far, and what broke in the last one
 ```
 
@@ -124,7 +165,7 @@ MkQA --project . --run-tests --suite nightly --retry 1 --random 50 --seed %RUN_N
 ## Working on it
 
 - It doesn't link the engine: it reads only the files a game writes and starts the editor, the game's headless build and `tools/mp_test.ps1` by command line.
-- The file formats copy the engine's (`core/Zip.cpp`, `game/InputRecord.cpp`, `game/BugReport.cpp`, `game/ProjectSettings.cpp`) and the test runs read its output lines (`SCENARIO ok/FAIL`, `PASS:`/`FAIL:`); when the engine changes one, `src/Reports.cpp`, `src/Symbols.cpp`, `src/Scenarios.cpp`, `src/Runner.cpp` or `src/Tests.cpp` and their tests change with it.
+- The file formats copy the engine's (`core/Zip.cpp`, `game/InputRecord.cpp`, `game/BugReport.cpp`, `game/DesyncDump.cpp`, `game/ProjectSettings.cpp`) and the test runs read its output lines (`SCENARIO ok/FAIL`, `PASS:`/`FAIL:`, `BENCHMARK`); when the engine changes one, `src/Reports.cpp`, `src/Symbols.cpp`, `src/Scenarios.cpp`, `src/Runner.cpp` or `src/Tests.cpp` and their tests change with it.
 - The user folder and project lists come from [MealKit-Contract](https://github.com/MealKit-Engine/MealKit-Contract) (`third_party/mkcontract`). SDL and Dear ImGui stay at the same versions as MkAudio and MkManager.
 - The look, widgets, strings and the suite language come from [MkKit](https://github.com/MealKit-Engine/MkKit) (`third_party/mkkit`, the same code as the other suite tools). Change them there and copy a tag in with its `tools/vendor.ps1`.
 - Every action is in one command table: Ctrl+P opens the command palette, F1 lists the shortcuts (click one to change it; kept in `shortcuts.txt` in the app's folder), and `--command <name>` / `--palette <text>` drive them from the command line.
@@ -137,7 +178,7 @@ MkQA --project . --run-tests --suite nightly --retry 1 --random 50 --seed %RUN_N
 |---|---|---|
 | `third_party/SDL` | SDL 3 | zlib |
 | `third_party/imgui` | Dear ImGui (docking) | MIT |
-| `third_party/stb` | stb_image (its deflate reader) | MIT or public domain |
+| `third_party/stb` | stb_image, stb_image_write (pictures, and the deflate reader) | MIT or public domain |
 | `third_party/mkcontract` | MealKit tool contract library | MIT |
 | `third_party/mkkit` | MealKit tool kit (theme, widgets, strings) | MIT |
 | `third_party/fluent-icons` | Fluent UI System Icons (icon font) | MIT |

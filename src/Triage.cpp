@@ -317,7 +317,8 @@ bool moveToTrash(const std::string& path, std::string& error) {
 }
 
 bool trashReport(const Entry& entry, std::string& error) {
-    if (!moveToTrash(entry.path, error)) return false;
+    for (const std::string& file : entry.parts.empty() ? std::vector<std::string>{entry.path} : entry.parts)
+        if (!moveToTrash(file, error)) return false;
     std::error_code ec;
     for (const char* suffix : {".qa.txt", ".files"})
         if (const fs::path p = beside(entry, suffix); fs::exists(p, ec) && !moveToTrash(mkcontract::utf8Of(p), error)) return false;
@@ -395,7 +396,7 @@ std::vector<Entry> listShared(const std::string& shared) {
         std::error_code failed;
         const std::string name = mkcontract::utf8Of(it->path().filename());
         if (it->is_directory(failed)) {
-            if (name != "bugreports" && name != "crash" && name != "replays") add(mkcontract::utf8Of(it->path()), name);
+            if (name != "bugreports" && name != "crash" && name != "replays" && name != "desync") add(mkcontract::utf8Of(it->path()), name);
             continue;
         }
         const fs::path extension = it->path().extension();
@@ -417,7 +418,8 @@ std::vector<Entry> mergeEntries(std::vector<Entry> own, std::vector<Entry> share
     for (const Entry& e : shared)
         if (e.from == me) mine.insert(std::string(kindName(e.kind)) + "/" + e.name + "/" + std::to_string(e.bytes));
     std::erase_if(own, [&](const Entry& e) { return mine.count(std::string(kindName(e.kind)) + "/" + e.name + "/" + std::to_string(e.bytes)) > 0; });
-    own.insert(own.end(), std::make_move_iterator(shared.begin()), std::make_move_iterator(shared.end()));
+    own.insert(own.begin(), std::make_move_iterator(shared.begin()), std::make_move_iterator(shared.end())); // first: what is decided about a desync lies there
+    joinDesyncs(own);
     sortEntries(own);
     return own;
 }
@@ -432,7 +434,7 @@ bool shareReport(const Entry& entry, const std::string& shared, const std::strin
         error = "cannot reach " + shared;
         return false;
     }
-    const char* kind = entry.kind == Kind::Bug ? "bugreports" : entry.kind == Kind::Crash ? "crash" : "replays";
+    const char* kind = entry.kind == Kind::Bug ? "bugreports" : entry.kind == Kind::Crash ? "crash" : entry.kind == Kind::Desync ? "desync" : "replays";
     const fs::path folder = mkcontract::pathOf(shared) / mkcontract::pathOf(me) / kind;
     fs::create_directories(folder, ec);
     // The report last and under another name until it is whole: others list the folder meanwhile
@@ -441,11 +443,13 @@ bool shareReport(const Entry& entry, const std::string& shared, const std::strin
         std::error_code none;
         if (!ec && fs::exists(from, none)) fs::copy(from, folder / from.filename(), fs::copy_options::recursive | fs::copy_options::overwrite_existing, ec);
     }
-    const fs::path from = mkcontract::pathOf(entry.path), to = folder / from.filename();
-    fs::path part = to;
-    part += ".part";
-    if (!ec) fs::copy_file(from, part, fs::copy_options::overwrite_existing, ec);
-    if (!ec) fs::rename(part, to, ec);
+    for (const std::string& file : entry.parts.empty() ? std::vector<std::string>{entry.path} : entry.parts) {
+        const fs::path from = mkcontract::pathOf(file), to = folder / from.filename();
+        fs::path part = to;
+        part += ".part";
+        if (!ec) fs::copy_file(from, part, fs::copy_options::overwrite_existing, ec);
+        if (!ec) fs::rename(part, to, ec);
+    }
     if (ec) error = ec.message();
     return !ec;
 }
@@ -463,7 +467,7 @@ std::string githubRepository(const std::string& remote) {
 
 std::string issueTitle(const Report& r) {
     const std::string note = mkcontract::trim(r.value("note"));
-    std::string title = r.entry.kind == Kind::Crash ? "Crash: " + (r.crashSite.empty() ? std::string("unknown place") : r.crashSite) : note;
+    std::string title = r.entry.kind == Kind::Crash ? "Crash: " + (r.crashSite.empty() ? std::string("unknown place") : r.crashSite) : r.entry.kind == Kind::Desync ? "Desync: " + r.desyncSite : note;
     if (title.empty()) title = std::string(r.entry.kind == Kind::Replay ? "Replay" : "Bug report") + " of " + (r.entry.stamp.empty() ? r.entry.name : r.entry.stamp);
     return cut(title, 200);
 }
@@ -480,6 +484,7 @@ std::string issueBody(const Report& r) {
         s += "| " + k + " | " + value + " |\n";
     }
     if (r.recording.valid) s += "| recording | " + std::to_string(r.recording.players) + " player(s), " + std::to_string(r.recording.ticks) + " ticks |\n";
+    if (!r.dumps.empty()) s += "\n```\n" + desyncText(r.desync, 20) + "```\n";
     if (!r.stack.frames.empty()) {
         CrashStack stack = r.stack; // the places' files without the folders of the PC that built the game
         for (StackFrame& f : stack.frames)

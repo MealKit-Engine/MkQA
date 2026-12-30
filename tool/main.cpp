@@ -1,21 +1,25 @@
 // MkQA executable: SDL3 window + SDL_Renderer + Dear ImGui (same framework as MkAudio/Manager). The actual screen is App.
-//   MkQA [--project <MealKit project folder>] [--select <report name>] [--file <.rec or report .zip>] [--lang <code>] [--tests]
+//   MkQA [--project <MealKit project folder>] [--select <report name>] [--file <.rec or report .zip>] [--lang <code>] [--tests: the Tests panel, --select names a test then]
 //        [--frames N --capture <png>]   --file: relative to the project's assets/ or folder, or a full path; it doesn't have to be one of the game's own
 //   Without a window (Cli.cpp), for scripts and CI:
 //   MkQA --list [--project <folder>] [--file <file>]   the game's reports and replays, with --file only that file
 //   MkQA --show <report>    all of one report, a crash with its call stack      MkQA --issue <report>   title, text and address for a GitHub issue
 //        [--files <folder>]   with --show: also its screenshot.png, log.txt and replay.rec, there
-//   MkQA --open <report>    the editor plays its recording up to the report's tick and pauses
+//   MkQA --open <report> [--tick <N|2.5s>]   the editor plays its recording up to the report's tick, or is at that tick at once, and pauses.
+//        Of a desync: the recording of that match, at the first tick that differs
 //   MkQA --make-scenario <report>    tests/<kind>_<name>.scenario from a report's recording, checks filled
 //   MkQA --fields [--file tests/<name>.scenario] [--scene <file>] [--seed N] [--tick <N|2.5s>]   the state's fields a check can name, with their values
 //   MkQA --write <name>.scenario --from <text file> --project <folder> [--base <text file>] [--dry-run]   tests/<name>.scenario gets that text, checked
 //        first; --undo-write <name>.scenario --project <folder> [--dry-run] takes the last one back (mkcontract/Write.h)
 //   MkQA --run-tests   runs tests/*.scenario; exit code 1 on a failure
 //        which:   [--test <part of a name>,...] [--tag smoke,-slow] [--suite <name in qa/settings.txt>]
-//        also:    [--mp-test [--clients 1,3] [--lag 0,80] [--jitter 0,20] [--loss 0,2] [--ticks N]]   every combination
+//        also:    [--performance] the runs of qa/performance.txt   [--pictures] the shots of tests/golden/shots.txt: both need a screen
+//                 [--mp-test [--clients 1,3] [--lag 0,80] [--jitter 0,20] [--loss 0,2] [--ticks N]]   every combination
 //                 [--random <runs> [--seed N] [--players N] [--ticks N] [--scene <file>]]
 //        how:     [--jobs N] [--retry N] [--fail-on-flaky] [--repeat N] [--soak 10m] [--timeout <seconds>]
 //        results: [--junit <file.xml>] [--html <file>] [--results <folder> | --no-results]
+//   MkQA --approve <picture test>,...              the picture the last run drew is the right one ("all": every one that was drawn)
+//   MkQA --accept-performance <performance test>,...   the numbers measured last are the usual ones from now on
 //   MkQA --history [--results <folder>] [--html <file>]   the results of the builds so far, and what broke in the last one
 //   MkQA --version
 #include "App.h"
@@ -55,7 +59,7 @@ int main(int argc, char** argv) {
         app.init(cli.project, common.select, cli.file, common.userDir("MealKit QA"));
         if (!common.commands.empty()) app.finishLoading(); // they act on the picked report
         app.shell().commandLine(common.commands, common.palette ? common.palette->c_str() : nullptr);
-        if (testsPage) app.showTests();
+        if (testsPage) app.showTests(common.select);
         app.showCrash(host.crashReport);
     };
     hooks.frame = [&](double dt) { app.frame(dt); };

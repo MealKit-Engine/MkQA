@@ -1,5 +1,8 @@
 #include "mkqa/Scenarios.h"
 
+#include "mkqa/Performance.h"
+#include "mkqa/Pictures.h"
+
 #include "mkqa/Tests.h"
 
 #include <mkcontract/Files.h>
@@ -71,16 +74,21 @@ std::string fileSafe(std::string s) {
 
 } // namespace
 
+bool isTime(const std::string& text) {
+    std::string when = text;
+    if (when.empty() || when.back() != 's') return isNumber(when);
+    char* end = nullptr;
+    when.pop_back();
+    const float seconds = std::strtof(when.c_str(), &end);
+    return !when.empty() && !*end && seconds >= 0.0f;
+}
+uint32_t tickOf(const std::string& when, uint32_t tickRate) {
+    const double at = std::max(0.0, std::strtod(when.c_str(), nullptr));
+    return static_cast<uint32_t>(when.ends_with('s') ? std::round(at * tickRate) : at);
+}
+
 std::string checkProblem(const ScenarioCheck& c) {
-    std::string when = c.when;
-    if (!when.empty() && when.back() == 's') {
-        char* end = nullptr;
-        when.pop_back();
-        const float seconds = std::strtof(when.c_str(), &end);
-        if (when.empty() || *end || seconds < 0.0f) return "the time is a tick (300) or seconds (2.5s)";
-    } else if (!isNumber(when)) {
-        return "the time is a tick (300) or seconds (2.5s)";
-    }
+    if (!isTime(c.when)) return "the time is a tick (300) or seconds (2.5s)";
     if (c.path.empty() || c.path.find_first_of(" \t") != std::string::npos) return "no field";
     if (std::find(std::begin(kScenarioOps), std::end(kScenarioOps), c.op) == std::end(kScenarioOps)) return "unknown comparison";
     if (mkcontract::trim(c.value).empty()) return "no value";
@@ -238,7 +246,7 @@ std::vector<TestItem> testItems(const std::vector<std::string>& scenarios) {
         mkcontract::readFile(file, text);
         const ScenarioDoc doc = ScenarioDoc::parse(text);
         const std::string name = mkcontract::utf8Of(mkcontract::pathOf(file).stem());
-        std::vector<TestItem> items = {{file, name, {}, doc.tags()}};
+        std::vector<TestItem> items = {{file, name, {}, doc.tags(), TestKind::Scenario, {}, {}}};
         for (const ScenarioDoc::Param& p : doc.params()) {
             std::vector<TestItem> next;
             for (const TestItem& item : items)
@@ -256,6 +264,17 @@ std::vector<TestItem> testItems(const std::vector<std::string>& scenarios) {
             out.push_back(std::move(item));
         }
     }
+    return out;
+}
+
+std::vector<TestItem> projectTests(const Project& project) {
+    std::vector<TestItem> out = testItems(listScenarios(project));
+    for (const PerfTest& t : readPerfTests(project)) out.push_back({perfFile(project), "performance " + t.name, {}, {"performance"}, TestKind::Performance, t.name, {}});
+    // Where the Vulkan backend is built beside the usual one (Windows), it has to draw the same
+    const bool game = !gameExe(project, "vulkan").empty(), scenes = !sceneRenderer(project, "vulkan").empty();
+    for (const Shot& s : readShots(project))
+        for (const char* backend : {"", "vulkan"})
+            if (!*backend || (s.game ? game : scenes)) out.push_back({shotsFile(project), "picture " + s.name + (*backend ? " [vulkan]" : ""), {}, {"picture"}, TestKind::Picture, s.name, backend});
     return out;
 }
 

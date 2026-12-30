@@ -14,9 +14,11 @@ struct Cli {
     std::string show, issue, makeScenario, open;
     std::string files; // with show: the folder its screenshot, log and recording go to
     bool fields = false;
-    std::string tick; // with fields: "300", "2.5s"
+    std::string tick; // with fields and open: "300", "2.5s"
     mkcontract::WriteJob write; // of tests/*.scenario
     bool list = false, runTests = false, history = false;
+    bool performance = false, pictures = false; // with runTests: these too
+    std::vector<std::string> approve, accept;    // names of picture and performance tests, or "all"
     // Which tests
     std::vector<std::string> names, tags;
     std::string suite;
@@ -34,7 +36,7 @@ struct Cli {
     bool failOnFlaky = false, noResults = false;
 
     bool take(int& i, int argc, char** argv);
-    bool wanted() const { return list || runTests || history || !show.empty() || !issue.empty() || !makeScenario.empty() || !open.empty() || fields || write.asked(); }
+    bool wanted() const { return list || runTests || history || !show.empty() || !issue.empty() || !makeScenario.empty() || !open.empty() || fields || !approve.empty() || !accept.empty() || write.asked(); }
     int run(); // the exit code
 };
 

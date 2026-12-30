@@ -24,6 +24,8 @@ struct ScenarioCheck {
 inline constexpr const char* kScenarioOps[] = {"==", "!=", "<", "<=", ">", ">="};
 // "" when the engine can read it, else what is wrong with it
 std::string checkProblem(const ScenarioCheck& check);
+bool isTime(const std::string& when);                        // "300", "2.9s"
+uint32_t tickOf(const std::string& when, uint32_t tickRate); // of such a text
 
 class ScenarioDoc {
 public:
@@ -62,14 +64,19 @@ private:
     std::string m_end = "\n";
 };
 
-// One thing to run: a scenario, or one variant of it
+// One thing to run: a scenario, or one variant of it; a run of qa/performance.txt (Performance.h); a shot of tests/golden/shots.txt (Pictures.h)
+enum class TestKind { Scenario, Performance, Picture };
 struct TestItem {
-    std::string file; // the scenario of the project
-    std::string id;   // "bot_falls", "bot_falls [seed 2]": the name in results
+    std::string file; // the scenario of the project, or the file that names the run or the shot
+    std::string id;   // "bot_falls", "bot_falls [seed 2]", "performance arena", "picture menu": the name in results
     std::vector<std::pair<std::string, std::string>> values; // of a variant
-    std::vector<std::string> tags;
+    std::vector<std::string> tags; // "performance" and "picture" for the kinds of that name
+    TestKind kind = TestKind::Scenario;
+    std::string name;   // of the run or the shot
+    std::string backend; // of a picture: "" the usual one, "vulkan" the same shot with a second build
 };
 std::vector<TestItem> testItems(const std::vector<std::string>& scenarios);
+std::vector<TestItem> projectTests(const Project& project); // all three kinds
 inline constexpr size_t kMaxVariants = 256; // of one scenario; more are left out
 
 // Tags as they are asked for: "smoke" or "net" is enough, "-slow" keeps out. None: everything
