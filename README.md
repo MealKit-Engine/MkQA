@@ -46,6 +46,7 @@ The game writes these files into its per-game user folder (`%LOCALAPPDATA%\<proj
 - **New Test...** adds a picture or a performance test (below) with a name, a tick, a scene or a camera.
 - **A performance test** plays the game's `--benchmark` match, by default three times, and takes the middle of each value: frame time, the 1% worst frames, tick time, GPU time, memory, load time. It fails over a budget, or when a value is 20% more than usual. Usual is the middle of the last five passing builds on the same PC with the same settings; other PCs are never compared. **Accept as Usual** starts from the last numbers, for a game that does more on purpose. A chart per value shows the builds. These tests run one at a time.
 - **A picture test** draws a shot and compares it with the approved picture in `tests/golden/`: side by side, with a slider, or only the difference. **Approve Picture** makes the last one the right one, **Approve All New Pictures** (Tests menu) every one that differs. The game draws its own shots with `--fixed-fps` (engine 0.9.75), so nothing depends on how fast the PC is; MkRender draws the shots of a scene. On Windows a second MkRender or game build with Vulkan gets its own tests, `picture <name> [vulkan]`.
+- **An old save test** keeps saves from earlier versions of the game loading. Put the `.save` files of a version in `tests/saves/<name>/` (they are in the `saves` folder of the game's user folder; other files beside them, such as settings, are copied too). The game runs for two seconds on a copy and fails when it never loads a file, reports a problem with one (an unknown field, or a save from a newer version) or ends with an error. It needs module game 0.2.90 or newer.
 - **Checklists**: what people check by hand, with who found what in which build.
 - **Build History**: what broke, was fixed or got slower in the last build, and every test over the builds. **Export Build History...** writes it as one HTML page.
 
@@ -151,7 +152,7 @@ MkQA --run-tests [...]               exit code 1 on a failure
      --test a,b  --tag smoke,-slow  --suite quick          which ones (--test: a part of the name)
      --jobs N  --retry N  --fail-on-flaky  --repeat N  --soak 10m  --timeout <seconds>   (600 s for a scenario)
      --random N [--seed N] [--players N] [--ticks N] [--scene <file>]
-     --performance  --pictures                             these too: they need a screen (xvfb-run on a Linux server).
+     --performance  --pictures  --saves                    these too: they need a screen (xvfb-run on a Linux server).
                                                            --tag performance or --test "picture start" runs only those
      --memory-check                                        with the build that stops on memory errors (below)
      --mp-test [--clients 1,3] [--lag 0,80] [--jitter 0,20] [--loss 0,2] [--ticks N]

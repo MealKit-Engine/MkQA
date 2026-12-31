@@ -70,6 +70,21 @@ std::string programProblem(const std::string& output, int exitCode, const char* 
     return std::string(otherwise) + (exitCode ? " (exit code " + std::to_string(exitCode) + ")" : "");
 }
 
+// The case as the game's user folder: its saves in saves/, its other files (settings) beside that
+bool copySaves(const std::string& from, const std::string& to) {
+    std::error_code ec;
+    const fs::path out = mkcontract::pathOf(to);
+    fs::remove_all(out, ec);
+    fs::create_directories(out / "saves", ec);
+    if (ec) return false;
+    for (const auto& entry : fs::directory_iterator(mkcontract::pathOf(from), ec)) {
+        if (!entry.is_regular_file(ec)) continue;
+        const fs::path name = entry.path().filename();
+        if (!fs::copy_file(entry.path(), name.extension() == ".save" ? out / "saves" / name : out / name, ec)) return false;
+    }
+    return !ec;
+}
+
 // "" when the picture that was drawn is the approved one
 std::string pictureProblem(const RunTask& task, const std::string& output, int exitCode) {
     std::string error;
@@ -211,11 +226,45 @@ bool pictureTask(const Project& project, const TestItem& item, const RunSettings
     return true;
 }
 
+bool saveTask(const Project& project, const TestItem& item, const RunSettings& s, RunTask& out, std::string& error) {
+    out = {};
+    out.id = item.id, out.file = item.file;
+    out.saveCase = mkcontract::utf8Of(mkcontract::pathOf(item.file).parent_path());
+    for (const std::string& f : saveFiles(out.saveCase)) out.saves.push_back(mkcontract::utf8Of(mkcontract::pathOf(f).filename()));
+    if (out.saves.empty()) return error = "no .save files in " + out.saveCase, false;
+    const std::string game = gameExe(project);
+    if (game.empty()) return error = "the game isn't built (build/<os>/Release/bin)", false;
+    out.saveCopy = mkcontract::joinPath(mkcontract::joinPath(workFolder(project), "saves"), item.name + "-" + ownName());
+    out.args = {game, "--fixed-fps", "60", "--hidden", "--mute", "--no-mods", "--frames", "120", "--user-folder", out.saveCopy};
+    out.retries = s.retries;
+    out.repeat = std::max(1u, s.repeat);
+    out.soakSeconds = s.soakSeconds;
+    out.timeoutSeconds = s.timeoutSeconds ? s.timeoutSeconds : kPictureTimeout;
+    return true;
+}
+
+std::string saveProblem(const std::vector<std::string>& files, const std::string& output, int exitCode) {
+    if (output.find("Unknown option: --user-folder") != std::string::npos) return "the game was built with an engine that can't check saves yet: build it with a newer one";
+    std::string problems;
+    const std::vector<std::string> lines = mkcontract::splitLines(output);
+    for (const std::string& line : lines)
+        if (const size_t at = line.find("Save problem: "); at != std::string::npos) problems += (problems.empty() ? "" : "\n") + line.substr(at);
+    if (exitCode != 0) return programProblem(output, exitCode, "the game didn't run");
+    if (!problems.empty()) return problems;
+    for (const std::string& file : files) {
+        const bool loaded = std::any_of(lines.begin(), lines.end(), [&](const std::string& line) {
+            return line.find("Save loaded: ") != std::string::npos && line.find("/saves/" + file + " ") != std::string::npos;
+        });
+        if (!loaded) return "the game never loaded " + file;
+    }
+    return {};
+}
+
 bool itemTask(const Project& project, const TestItem& item, const std::vector<BuildRecord>& builds, const RunSettings& s, RunTask& out, std::string& error) {
     if (s.memoryCheck) {
         out = {};
         out.id = item.id, out.file = item.file;
-        if (item.kind != TestKind::Scenario) return error = "performance and picture tests don't run with memory checks", false;
+        if (item.kind != TestKind::Scenario) return error = "performance, picture and save tests don't run with memory checks", false;
         const std::string headless = memoryExe(project);
         if (headless.empty()) return error = "the game isn't built with memory checks (build.ps1 -Config Sanitize)", false;
         if (!scenarioTask(project, headless, item, s, out, error)) return false;
@@ -224,6 +273,7 @@ bool itemTask(const Project& project, const TestItem& item, const std::vector<Bu
     }
     if (item.kind == TestKind::Performance) return perfTask(project, item, builds, s, out, error);
     if (item.kind == TestKind::Picture) return pictureTask(project, item, s, out, error);
+    if (item.kind == TestKind::Save) return saveTask(project, item, s, out, error);
     const std::string headless = headlessExe(project);
     if (!headless.empty()) return scenarioTask(project, headless, item, s, out, error);
     out = {};
@@ -351,6 +401,11 @@ TestResult runTask(const RunTask& task, const std::function<bool()>& stopRequest
         std::vector<std::string> args = task.args;
         if (task.random && run == 0) args.push_back("--update-expected");
         std::string hashFile;
+        if (!task.saves.empty() && !copySaves(task.saveCase, task.saveCopy)) {
+            r.failures = {"cannot copy the saves to " + task.saveCopy};
+            r.failedRuns = ++r.runs;
+            break;
+        }
         if (task.perf || task.shot) removeFile(task.shot ? task.drawn : task.picture); // an old one would pass for this run's
         if (!task.hashFolder.empty()) {
             std::error_code ec;
@@ -385,6 +440,13 @@ TestResult runTask(const RunTask& task, const std::function<bool()>& stopRequest
             passed = problem.empty();
             checks = 1, failed = !passed;
             if (!passed) failures.push_back(problem);
+        } else if (!task.saves.empty()) {
+            const std::string problem = limit ? timeoutMessage(limit) : saveProblem(task.saves, done.output, done.exitCode);
+            passed = problem.empty();
+            checks = static_cast<uint32_t>(task.saves.size()), failed = !passed;
+            if (!passed) failures.push_back(problem);
+            std::error_code ec;
+            fs::remove_all(mkcontract::pathOf(task.saveCopy), ec);
         } else if (task.multiplayer) {
             const MpTestResult m = mpTestResult(done.output, done.exitCode, seconds, limit);
             passed = m.passed;

@@ -65,6 +65,9 @@ struct RunTask {
     std::shared_ptr<const Shot> shot;
     std::string drawn; // the file the program writes: moved to picture
     std::string picture, approved, difference; // the files: what is drawn, what it should look like, where it doesn't
+    // An old-save test: the names of the files the game has to load ("progress.save"), from a copy of the case
+    std::vector<std::string> saves;
+    std::string saveCase, saveCopy; // tests/saves/<case>, and the copy the game reads and writes
 };
 struct RunSettings {
     unsigned retries = 0, repeat = 1;
@@ -76,7 +79,10 @@ struct RunSettings {
 bool scenarioTask(const Project& project, const std::string& headless, const TestItem& item, const RunSettings& settings, RunTask& out, std::string& error);
 bool perfTask(const Project& project, const TestItem& item, const std::vector<BuildRecord>& builds, const RunSettings& settings, RunTask& out, std::string& error);
 bool pictureTask(const Project& project, const TestItem& item, const RunSettings& settings, RunTask& out, std::string& error);
-// Any of the three kinds. builds: the results so far (History.h)
+bool saveTask(const Project& project, const TestItem& item, const RunSettings& settings, RunTask& out, std::string& error);
+// "" when the game loaded every file of the case without problems, going by what it printed
+std::string saveProblem(const std::vector<std::string>& files, const std::string& output, int exitCode);
+// Any of the four kinds. builds: the results so far (History.h)
 bool itemTask(const Project& project, const TestItem& item, const std::vector<BuildRecord>& builds, const RunSettings& settings, RunTask& out, std::string& error);
 RunTask mpTask(const Project& project, const MpCase& c, const RunSettings& settings);
 std::vector<double> numberList(const std::string& text); // "0, 80 120"
