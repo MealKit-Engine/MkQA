@@ -10,7 +10,8 @@
 //   MkQA --make-scenario <report>    tests/<kind>_<name>.scenario from a report's recording, checks filled
 //   MkQA --fields [--file tests/<name>.scenario] [--scene <file>] [--seed N] [--tick <N|2.5s>]   the state's fields a check can name, with their values
 //   MkQA --write <name>.scenario --from <text file> --project <folder> [--base <text file>] [--dry-run]   tests/<name>.scenario gets that text, checked
-//        first; --undo-write <name>.scenario --project <folder> [--dry-run] takes the last one back (mkcontract/Write.h)
+//        first; --undo-write <name>.scenario --project <folder> [--dry-run] takes the last one back (mkcontract/Write.h); --check-files the same check of all of them
+//   MkQA --check [--tool-path <folder>]   every file of the project, through the tools it belongs to; --check-all also names the good ones. Exit code 1 on an error
 //   MkQA --run-tests   runs tests/*.scenario; exit code 1 on a failure
 //        which:   [--test <part of a name>,...] [--tag smoke,-slow] [--suite <name in qa/settings.txt>]
 //        also:    [--performance] the runs of qa/performance.txt   [--pictures] the shots of tests/golden/shots.txt: both need a screen

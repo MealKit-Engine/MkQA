@@ -4,6 +4,7 @@
 #include <mkkit/StringsTest.h>
 #include "mkqa/Reports.h"
 #include "mkqa/History.h"
+#include "mkqa/ProjectCheck.h"
 #include "mkqa/Tests.h"
 #include "mkqa/Triage.h"
 
@@ -934,6 +935,51 @@ void testProject(const fs::path& root) {
     CHECK(fs::path(gameFolder("")).filename() == "MealKitGame" || std::getenv("MEALKIT_GAME_DIR"));
 }
 
+void testProjectCheck([[maybe_unused]] const fs::path& root) {
+    const fs::path p = root / "checked", engine = root / "checked_engine", tools = root / "checked_tools";
+    write(p / "mealkit.project", bytes("@format project 1\nname g\nengine " + str(engine) + "\n"));
+    write(p / "tests" / "good.scenario", bytes("\xEF\xBB\xBFseed 1\r\n\r\ntick 1 a == 1\r\n"));
+    write(p / "tests" / "bad.scenario", bytes("seed 1\n\nspeed 2\ntick 1 a == 1\n"));
+    write(p / "tests" / "cut.rec", bytes("MKINPUT1"));
+    write(p / "tests" / "good.rec", randomRecording({5, 2, 10, ""}));
+    write(p / "assets" / "effects" / "a.fx", bytes("@format effect 2\n"));
+    write(p / "assets" / "ui" / "a.ui", bytes("@format scene 1\n"));
+    write(p / "assets" / "a.table", bytes("@format table 1\n"));
+    write(engine / "VERSION", bytes("0.9.70\n"));
+    Project project;
+    CHECK(readProject(str(p), project));
+    const auto of = [](const ProjectCheck& c, const char* file) {
+        for (const mkcontract::CheckedFile& f : c.files)
+            if (f.file == file) return f.findings;
+        return std::vector<mkcontract::Finding>{{true, -1, "not there"}};
+    };
+    const auto noted = [](const ProjectCheck& c, const char* text) { return std::any_of(c.notes.begin(), c.notes.end(), [&](const std::string& n) { return n.find(text) != std::string::npos; }); };
+    ProjectCheck check = checkProject(project, {str(tools)});
+    CHECK(check.files.size() == 8 && !check.passed() && check.failures.empty() && check.errors == 3);
+    CHECK(of(check, "tests/good.scenario").empty() && of(check, "tests/good.rec").empty() && of(check, "assets/a.table").empty());
+    CHECK(of(check, "tests/bad.scenario").size() == 1 && of(check, "tests/bad.scenario")[0].line == 3 && of(check, "tests/cut.rec").size() == 1 && of(check, "assets/ui/a.ui").size() == 1);
+    CHECK(noted(check, "MkFx isn't installed") && noted(check, "MkUI isn't installed") && noted(check, "no built MkEditor") && !noted(check, "MkQA") && !noted(check, "MkAudio"));
+    const std::string text = checkText(check);
+    CHECK(text.find("good") == std::string::npos && checkText(check, true).find("CHECK ok tests/good.rec\n") != std::string::npos && text.find("CHECK FAIL tests/bad.scenario\n  error line 3: ") != std::string::npos);
+#if !defined(_WIN32)
+    // Tools made of scripts: one that checks, one that falls over, one that is too old and must not be started
+    const auto tool = [&](const char* name, const char* keys, const std::string& script) {
+        write(tools / name / "mealkit-tool.txt", bytes(std::string("@format tool 1\nname ") + name + "\nexe run\nprotocol 1\n" + keys));
+        write(tools / name / "run", bytes("#!/bin/sh\n" + script));
+        fs::permissions(tools / name / "run", fs::perms::owner_all);
+    };
+    write(p / "assets" / "ui" / "a.ui", bytes("board\n"));
+    write(p / "assets" / "sounds.events", bytes("event a\n"));
+    tool("MkFx", "checks 1\n", "[ \"$1 $2\" = '--check-files --project' ] || exit 9\necho 'CHECK FAIL assets/effects/a.fx'\necho '  error line 1: no emitter'\necho '  note: half of it'\necho 'CHECKED 1 file(s), 1 error(s), 0 warning(s)'\nexit 1\n");
+    tool("MkUI", "checks 1\n", "echo 'CHECK ok assets/ui/a.ui'\necho oops\nexit 3\n");
+    tool("MkAudio", "", "touch '" + str(root / "started") + "'\n");
+    fs::remove(p / "tests" / "bad.scenario"), fs::remove(p / "tests" / "cut.rec");
+    check = checkProject(project, {str(tools)});
+    CHECK(check.errors == 1 && of(check, "assets/effects/a.fx").size() == 1 && noted(check, "MkFx: half of it") && noted(check, "MkAudio can't check files yet") && !fs::exists(root / "started"));
+    CHECK(check.failures.size() == 1 && check.failures[0].find("MkUI ended with exit code 3") == 0 && check.failures[0].find("oops") != std::string::npos);
+#endif
+}
+
 void testTests(const fs::path& root) {
     // A run that was ended by its limit failed, whatever it printed until then
     const ScenarioResult ended = scenarioResult("SCENARIO ok a.scenario checks=3\n", 0, 600.0, 600), passed = scenarioResult("SCENARIO ok a.scenario checks=3\n", 0, 1.5, 0);
@@ -1088,6 +1134,7 @@ int main() {
     testPictures(root);
     testJunit();
     testProject(root);
+    testProjectCheck(root);
     testTests(root);
     testFiles(root);
     testTranslations();

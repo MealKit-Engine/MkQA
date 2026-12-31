@@ -4,7 +4,7 @@
 #   cmake -S . -B build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build/linux && ctest --test-dir build/linux   (build/<os>: windows, linux, macos)
 #   cmake --install build --prefix "%LOCALAPPDATA%\MealKit\tools\qa"   (the editor's [Tools] menu finds it there)
 cmake_minimum_required(VERSION 3.25)
-project(mkqa VERSION 0.10.0 LANGUAGES C CXX)
+project(mkqa VERSION 0.11.0 LANGUAGES C CXX)
 
 option(MKQA_BUILD_TOOL "Build the MkQA window (SDL3 + Dear ImGui)" ON)
 
@@ -14,7 +14,7 @@ add_subdirectory(third_party/mkcontract)
 
 # Data layer (no window, used by tests)
 add_library(mkqa STATIC include/mkqa/Reports.h src/Reports.cpp include/mkqa/Tests.h src/Tests.cpp include/mkqa/Symbols.h src/Symbols.cpp include/mkqa/Triage.h src/Triage.cpp
-    include/mkqa/Scenarios.h src/Scenarios.cpp include/mkqa/Runner.h src/Runner.cpp include/mkqa/History.h src/History.cpp
+    include/mkqa/Scenarios.h src/Scenarios.cpp include/mkqa/Runner.h src/Runner.cpp include/mkqa/History.h src/History.cpp include/mkqa/ProjectCheck.h src/ProjectCheck.cpp
     include/mkqa/Desync.h src/Desync.cpp include/mkqa/Performance.h src/Performance.cpp include/mkqa/Pictures.h src/Pictures.cpp src/Inflate.h src/Inflate.cpp src/Strings.h)
 target_include_directories(mkqa PUBLIC include src)
 target_include_directories(mkqa SYSTEM PRIVATE third_party/stb) # stb_image.h: only its deflate reader
@@ -105,6 +105,14 @@ if(MSVC)
     target_compile_definitions(mkqa_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
 endif()
 add_test(NAME mkqa_tests COMMAND mkqa_tests)
+# Broken recordings and reports (mkcontract/Fuzz.h, MealKit-Contract docs/CONTRACT.md "Fuzzing")
+add_executable(mkqa_fuzz tests/FuzzTests.cpp)
+target_link_libraries(mkqa_fuzz PRIVATE mkqa)
+if(MSVC)
+    target_compile_options(mkqa_fuzz PRIVATE /W4 /permissive- /utf-8)
+    target_compile_definitions(mkqa_fuzz PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+add_test(NAME mkqa_fuzz COMMAND mkqa_fuzz WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 if(MKQA_BUILD_TOOL)
     find_package(Threads REQUIRED)
     add_executable(mkqa_loader_test tests/LoaderTest.cpp tool/Loader.h tool/Loader.cpp)
