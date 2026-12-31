@@ -1,0 +1,4 @@
+# Project for the window pictures (tests/window)
+@format project 1
+name mkqa-window-pictures
+scene scenes/arena.scene

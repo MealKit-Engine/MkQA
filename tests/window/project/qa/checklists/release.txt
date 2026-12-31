@@ -1,0 +1,4 @@
+# Before a release
+## Menus
+- Every button can be reached with a gamepad
+- The settings survive a restart

@@ -1,0 +1,4 @@
+#@ tags smoke
+#@ param seed 1 2
+ticks 300
+tick 90 phase == Playing

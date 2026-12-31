@@ -4,7 +4,7 @@
 #   cmake -S . -B build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build/linux && ctest --test-dir build/linux   (build/<os>: windows, linux, macos)
 #   cmake --install build --prefix "%LOCALAPPDATA%\MealKit\tools\qa"   (the editor's [Tools] menu finds it there)
 cmake_minimum_required(VERSION 3.25)
-project(mkqa VERSION 0.15.0 LANGUAGES C CXX)
+project(mkqa VERSION 0.15.1 LANGUAGES C CXX)
 
 option(MKQA_BUILD_TOOL "Build the MkQA window (SDL3 + Dear ImGui)" ON)
 
@@ -137,4 +137,12 @@ if(WIN32 AND TARGET MkQA)
     target_sources(MkQA PRIVATE tool/res/MkQA.rc) # app icon (engine docs/TOOL_DESIGN.md section 5)
     # rc.exe reports no dependencies: without this a regenerated icon never reaches the exe
     set_source_files_properties(tool/res/MkQA.rc PROPERTIES OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tool/res/MkQA.ico")
+endif()
+
+# The window as approved in tests/window (MkKit cmake/Golden.cmake; approve a change with MKKIT_GOLDEN_UPDATE=1)
+if(TARGET MkQA AND NOT CMAKE_CROSSCOMPILING) # RunGolden starts the program itself, past Wine
+    include(${MKKIT_DIR}/cmake/Golden.cmake)
+    mkkit_golden_test(mkqa_window_dark MkQA tests/window/dark.png ARGS --project project --tests --select bot_falls --frames 40 --size 1200x760)
+    mkkit_golden_test(mkqa_window_light MkQA tests/window/light.png ARGS --project project --tests --select "match_flow [seed 1]" --frames 40 --size 1200x760 --theme light)
+    mkkit_golden_test(mkqa_window_checklists MkQA tests/window/checklists.png ARGS --project project --command Checklists --frames 40 --size 1200x760 --theme contrast --text-size 125)
 endif()
