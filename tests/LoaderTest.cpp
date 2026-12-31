@@ -27,7 +27,7 @@ int g_failed = 0;
     } while (0)
 
 void put(std::string& out, uint64_t v, int bytes) {
-    for (int i = 0; i < bytes; ++i) out += static_cast<char>(v >> (8 * i));
+    for (int i = 0; i < bytes; ++i) out += static_cast<char>(i < 8 ? v >> (8 * i) : 0); // wider fields are zeros
 }
 
 uint32_t crcOf(const std::string& data) { return SDL_crc32(0, data.data(), data.size()); }
