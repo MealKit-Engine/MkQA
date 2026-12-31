@@ -1,6 +1,7 @@
 #include "mkqa/ProjectCheck.h"
 
 #include "mkqa/Scenarios.h"
+#include "mkqa/Tests.h"
 #include "mkqa/Triage.h"
 
 #include <mkcontract/Files.h>
@@ -20,6 +21,7 @@ namespace {
 
 constexpr const char* kEditor = "MkEditor";
 constexpr const char* kSelf = "MkQA";
+constexpr const char* kGame = "The game"; // its headless build: only it knows the fields of its tuning and the systems it has
 constexpr const char* kFirstEngine = "0.9.77"; // whose editor has --check-files: an older one would open its window
 constexpr unsigned kTimeout = 600;             // s, of one tool over all its files
 
@@ -81,6 +83,13 @@ std::vector<Checker> checkersFor(const Project& project, const std::vector<mkcon
         if (!c.args.empty()) c.args.insert(c.args.end(), options.begin(), options.end());
         out.push_back(std::move(c));
     }
+    const auto asksGame = [](const mkcontract::CheckedFile& f) { return f.file == "assets/game.compose" || (f.file.starts_with("assets/game.") && f.file.ends_with(".tuning")); };
+    if (std::any_of(files.begin(), files.end(), asksGame)) {
+        Checker c{kGame, {}, {}};
+        if (const std::string exe = headlessExe(project); exe.empty()) c.why = "the game isn't built (its headless program), so its tuning and game.compose weren't checked against its code";
+        else c.args = {exe, "--check-files", "--project", project.directory};
+        out.push_back(std::move(c));
+    }
     return out;
 }
 
@@ -103,16 +112,15 @@ ProjectCheck checkProject(const Project& project, const std::vector<std::string>
     for (const mkcontract::CheckedFile& f : formats) add(files, f);
     for (const mkcontract::CheckedFile& f : ownFiles(project, formats)) add(files, f);
     for (std::thread& t : threads) t.join();
+    std::set<std::string> seen; // by any program: MkEditor leaves the tuning to the game
+    for (const mkkit::RunResult& r : results)
+        for (const mkcontract::CheckedFile& f : mkcontract::parseChecked(r.output)) seen.insert(f.file);
     for (size_t i = 0; i < checkers.size(); ++i) {
         const Checker& c = checkers[i];
         if (!c.why.empty()) out.notes.push_back(c.why);
         if (c.args.empty()) continue;
         bool done = false;
-        std::set<std::string> seen;
-        for (const mkcontract::CheckedFile& f : mkcontract::parseChecked(results[i].output, &done)) {
-            add(files, f);
-            seen.insert(f.file);
-        }
+        for (const mkcontract::CheckedFile& f : mkcontract::parseChecked(results[i].output, &done)) add(files, f);
         std::string missed; // kinds this version of the tool can't check yet
         size_t missedCount = 0;
         for (const mkcontract::CheckedFile& f : formats)
@@ -123,6 +131,10 @@ ProjectCheck checkProject(const Project& project, const std::vector<std::string>
             if (line.rfind("note: ", 0) == 0) out.notes.push_back(c.name + ": " + line.substr(6)); // splitLines trims
         if (done) continue;
         const std::string& said = results[i].output;
+        if (c.name == kGame && said.find("Unknown option: --check-files") != std::string::npos) {
+            out.notes.push_back("the game was built with an engine that can't check files yet, so its tuning and game.compose weren't checked against its code");
+            continue;
+        }
         out.failures.push_back(c.name + (results[i].timedOut ? " didn't end within " + std::to_string(kTimeout) + " seconds"
                                                              : " ended with exit code " + std::to_string(results[i].exitCode) + " before it was through") +
                                (said.empty() ? "" : ": " + mkcontract::trim(said.substr(said.size() > 300 ? said.size() - 300 : 0))));
