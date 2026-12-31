@@ -20,6 +20,7 @@
 //                 [--mp-test [--clients 1,3] [--lag 0,80] [--jitter 0,20] [--loss 0,2] [--ticks N]]   every combination
 //                 [--random <runs> [--seed N] [--players N] [--ticks N] [--scene <file>]]
 //        how:     [--jobs N] [--retry N] [--fail-on-flaky] [--repeat N] [--soak 10m] [--timeout <seconds>]
+//   MkQA --schedule 03:00 --project <folder> [the options of --run-tests]   runs that every day, MkQA closed; --unschedule stops it
 //        results: [--junit <file.xml>] [--html <file>] [--results <folder> | --no-results]
 //   MkQA --approve <picture test>,...              the picture the last run drew is the right one ("all": every one that was drawn)
 //   MkQA --accept-performance <performance test>,...   the numbers measured last are the usual ones from now on
@@ -49,6 +50,7 @@ int main(int argc, char** argv) {
             return 0;
         }
     }
+    cli.userDir = common.userDir("MealKit QA");
     if (cli.wanted()) return cli.run();
     if (cli.project.empty() && !cli.file.empty()) cli.project = mkqa::projectAbove(cli.file);
 

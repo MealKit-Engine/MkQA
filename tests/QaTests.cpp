@@ -7,6 +7,7 @@
 #include "mkqa/ProjectCheck.h"
 #include "mkqa/Tests.h"
 #include "mkqa/Triage.h"
+#include "mkqa/Schedule.h"
 
 #include <mkcontract/Files.h>
 
@@ -1166,7 +1167,25 @@ void testScreens(const fs::path& root) {
     CHECK(!parseScreenCheck("LAYOUT ok ui/hud.ui: 4 view(s)\n", screens, failed, problems));
 }
 
+// The daily schedule: its script and the lines of a crontab
+void testSchedule() {
+    unsigned hour = 0, minute = 0;
+    CHECK(scheduleTime("03:05", hour, minute) && hour == 3 && minute == 5);
+    CHECK(!scheduleTime("24:00", hour, minute) && !scheduleTime("3:00", hour, minute));
+    const std::string name = scheduleName("/work/My Game/");
+    CHECK(name == scheduleName("/work/My Game") && name != scheduleName("/other/My Game") && name.rfind("MkQA My-Game ", 0) == 0);
+    CHECK(scheduleScript({"/a b/MkQA", "--tag", "it's"}, false) == "#!/bin/sh\n'/a b/MkQA' '--tag' 'it'\\''s'\n");
+    CHECK(scheduleScript({"C:\\x\\MkQA.exe", "100%"}, true).find("\"C:\\x\\MkQA.exe\" \"100%%\"") != std::string::npos);
+    const std::string line = cronLine(name, 3, 5, "/u/s.sh");
+    CHECK(line == "5 3 * * * /bin/sh '/u/s.sh' # " + name);
+    const std::string other = "1 1 * * * backup\n";
+    CHECK(crontabWith(other, name, line) == other + line + "\n");
+    CHECK(crontabWith(other + line + "\n", name, cronLine(name, 4, 0, "/u/s.sh")) == other + cronLine(name, 4, 0, "/u/s.sh") + "\n");
+    CHECK(crontabWith(other + line + "\n", name, "") == other);
+}
+
 int main() {
+    testSchedule();
     testMemoryCheck();
     std::error_code ec;
     // The real name of the folder, as projects report theirs: the temp folder can be a link (macOS) or a short name (RUNNER~1)
