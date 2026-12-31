@@ -1114,7 +1114,25 @@ void testTranslations() {
 
 } // namespace
 
+// The memory check's report line, and what doesn't run with it
+void testMemoryCheck() {
+    CHECK(memoryReport("ok\nPASS\n").empty());
+    CHECK(memoryReport("a\n==7==ERROR: AddressSanitizer: heap-use-after-free on address 1\n  #0 x\n") == "memory check: ==7==ERROR: AddressSanitizer: heap-use-after-free on address 1");
+    CHECK(memoryReport("sim.cpp:4:2: runtime error: signed integer overflow\r\n") == "memory check: sim.cpp:4:2: runtime error: signed integer overflow");
+    RunSettings settings;
+    settings.memoryCheck = true;
+    TestItem picture;
+    picture.kind = TestKind::Picture, picture.id = "picture start";
+    RunTask task;
+    std::string error;
+    CHECK(!itemTask(Project{}, picture, {}, settings, task, error) && error.find("don't run") != std::string::npos);
+    TestItem scenario;
+    scenario.id = "arena";
+    CHECK(!itemTask(Project{}, scenario, {}, settings, task, error) && error.find("Sanitize") != std::string::npos);
+}
+
 int main() {
+    testMemoryCheck();
     std::error_code ec;
     // The real name of the folder, as projects report theirs: the temp folder can be a link (macOS) or a short name (RUNNER~1)
     const fs::path root = fs::weakly_canonical(fs::temp_directory_path(), ec) / "mkqa_tests";

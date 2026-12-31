@@ -63,6 +63,27 @@ std::string buildRoot(const Project& project) {
 }
 
 std::string headlessExe(const Project& project) { return releaseBin(project, projectName(project) + "_headless" + kExe); }
+std::string memoryExe(const Project& project) { return builtFile(buildRoot(project), "Sanitize", "bin/" + projectName(project) + "_headless" + kExe); }
+
+std::string memoryReport(const std::string& output) {
+    for (const char* mark : {"ERROR: AddressSanitizer", "runtime error: "}) {
+        const size_t at = output.find(mark);
+        if (at == std::string::npos) continue;
+        const size_t start = output.rfind('\n', at), end = output.find_first_of("\r\n", at);
+        const size_t from = start == std::string::npos ? 0 : start + 1;
+        return "memory check: " + output.substr(from, end == std::string::npos ? std::string::npos : end - from);
+    }
+    return {};
+}
+
+void memoryCheckEnvironment() {
+#ifdef _WIN32
+    if (!std::getenv("ASAN_OPTIONS")) _putenv_s("ASAN_OPTIONS", "detect_leaks=0");
+#else
+    setenv("ASAN_OPTIONS", "detect_leaks=0", 0);
+#endif
+}
+
 std::string gameExe(const Project& project, const std::string& backend) {
     const std::string file = projectName(project) + kExe;
     return backend.empty() ? releaseBin(project, file) : builtFile(buildRoot(project), "Vulkan", "bin/" + file);

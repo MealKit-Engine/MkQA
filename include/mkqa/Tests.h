@@ -21,6 +21,12 @@ std::string buildRoot(const Project& project);
 std::string builtFile(const std::string& root, const std::string& config, const std::string& relative);
 // bin/<name>_headless[.exe] and bin/<name>[.exe] of the build root's Release tree ("" if not built)
 std::string headlessExe(const Project& project);
+// The headless game built with memory checkers (engine build.ps1 -Config Sanitize), "" when it isn't built
+std::string memoryExe(const Project& project);
+// The first line of an AddressSanitizer or UndefinedBehaviorSanitizer report in a run's output, "" when there is none
+std::string memoryReport(const std::string& output);
+// Sets what the checkers need in the runs started from here (leak reports off: every exit would fail)
+void memoryCheckEnvironment();
 std::string gameExe(const Project& project, const std::string& backend = {}); // "vulkan": of the Vulkan tree, "" when it isn't built
 
 // A source file of the game or of its engine that changed after exe was built ("" if none): the tests would run the old code. Compared with
