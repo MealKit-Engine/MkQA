@@ -243,6 +243,7 @@ void App::init(const std::string& project, const std::string& select, const std:
 
 void App::shutdown() {
     stopRuns();
+    m_job.stop(); // a search also removes its copy of the repository
     m_icons.clear();
     if (m_shot) SDL_DestroyTexture(m_shot);
     m_shot = nullptr;
@@ -267,6 +268,9 @@ bool App::useProject(const std::string& directory) {
         return false;
     }
     stopRuns(); // the other project's tests
+    m_job.stop();
+    m_afterBuild.clear();
+    m_bisectTest.clear(), m_bisectOutput.clear();
     m_project = p;
     m_scenes.project = p.directory, m_scenes.extensions = {".scene"}, m_scenes.iconFont = iconFont;
     mkcontract::readProject(p.directory, m_info);
@@ -343,6 +347,7 @@ void App::frame(double dt) {
     if (m_remember) takeLoaded();
     else finishLoading(); // a --frames run shows the whole list at once
     pollRuns();
+    pollJob();
     checkBuild(dt);
     if (languageOverride.empty()) mkkit::followLanguage(); // MkManager or another Mk tool changed the suite language
     m_shell.frame([this](const char* query, const mkkit::Palette::Add& add) { paletteItems(query, add); });
@@ -452,9 +457,9 @@ void App::drawStart() {
 void App::drawStatusBar() {
     std::vector<std::string> failed;
     for (const TestItem& item : m_items)
-        if (const auto it = m_results.find(item.id); it != m_results.end() && it->second.state == TestState::Failed) failed.push_back(item.id);
+        if (const auto it = m_results.find(item.id); it != m_results.end() && it->second.state == TestState::Failed && !muted(item.id)) failed.push_back(item.id);
     for (const std::string& id : m_others)
-        if (m_results[id].state == TestState::Failed) failed.push_back(id);
+        if (m_results[id].state == TestState::Failed && !muted(id)) failed.push_back(id);
     mkkit::StatusItem tests;
     if (!failed.empty()) {
         tests = {.text = trf("%d test(s) failed", static_cast<int>(failed.size())), .color = mkkit::danger(), .tooltip = tr("Show the next failed test"), .click = [this, failed] {
@@ -489,7 +494,11 @@ void App::drawNotices() {
     if (!left) m_busySince = -1.0;
     else if (m_busySince < 0.0) m_busySince = ImGui::GetTime();
     std::function<void()> progress;
-    if (left)
+    if (m_job.running())
+        progress = [this] {
+            if (mkkit::jobLine({.name = m_job.label().c_str(), .seconds = m_job.seconds(), .progress = m_job.progress(), .waiting = 0, .canStop = m_job.canStop(), .stopping = m_job.stopping(), .iconFont = iconFont})) m_job.stop();
+        };
+    else if (left)
         progress = [this, left] {
             const std::string name = trf("Running tests (%u left)", static_cast<unsigned>(left));
             if (mkkit::jobLine({.name = name.c_str(), .seconds = ImGui::GetTime() - m_busySince, .progress = {}, .waiting = 0, .canStop = true, .stopping = false, .iconFont = iconFont})) stopRuns();
