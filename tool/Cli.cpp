@@ -4,6 +4,7 @@
 #include "mkqa/ProjectCheck.h"
 #include "mkqa/Reports.h"
 #include "mkqa/Runner.h"
+#include "mkqa/Schedule.h"
 #include "mkqa/Tests.h"
 #include "mkqa/Triage.h"
 
@@ -20,6 +21,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <map>
 #include <set>
 #include <thread>
@@ -537,9 +539,97 @@ int printList(const Cli& cli) {
     return 0;
 }
 
+// The crontab, or false when it can't be read: writing over one that wasn't read would lose its lines
+bool readCrontab(std::string& out) {
+    mkkit::RunOptions options;
+    options.timeoutSeconds = 30;
+    const mkkit::RunResult r = mkkit::runProgram({"crontab", "-l"}, options);
+    if (r.exitCode == 0) return out = r.output, true;
+    out.clear();
+    return r.output.find("no crontab") != std::string::npos;
+}
+
+int setSchedule(const Cli& cli) {
+#if defined(_WIN32)
+    constexpr bool windows = true;
+#else
+    constexpr bool windows = false;
+#endif
+    unsigned hour = 0, minute = 0;
+    if (!cli.unschedule && !scheduleTime(cli.schedule, hour, minute)) {
+        std::printf("--schedule needs a time such as 03:00\n");
+        return 1;
+    }
+    Project project;
+    if (!openProject(cli.project, project)) return 1;
+    const std::string name = scheduleName(project.directory);
+    const std::string script = mkcontract::joinPath(cli.userDir, "schedule-" + name.substr(name.size() - 8) + (windows ? ".cmd" : ".sh"));
+    if (!cli.unschedule) {
+        const char* base = SDL_GetBasePath();
+        std::vector<std::string> command = {mkcontract::joinPath(base ? base : "", windows ? "MkQA.exe" : "MkQA"), "--project", project.directory};
+        bool runs = false, html = false;
+        for (size_t i = 0; i < cli.kept.size(); ++i) {
+            if (cli.kept[i] == "--project") ++i;
+            else runs = runs || cli.kept[i] == "--run-tests", html = html || cli.kept[i] == "--html", command.push_back(cli.kept[i]);
+        }
+        if (!runs) command.push_back("--run-tests");
+        if (!html) command.insert(command.end(), {"--html", mkcontract::joinPath(workFolder(project), "scheduled.html")});
+        std::error_code ec;
+        std::filesystem::create_directories(mkcontract::pathOf(workFolder(project)), ec);
+        if (!mkcontract::writeFile(script, scheduleScript(command, windows))) {
+            std::printf("cannot write %s\n", script.c_str());
+            return 1;
+        }
+    }
+    mkkit::RunOptions options;
+    options.timeoutSeconds = 30;
+    mkkit::RunResult r;
+    if (windows) {
+        std::vector<std::string> args = {"schtasks", cli.unschedule ? "/Delete" : "/Create", "/F", "/TN", name};
+        if (!cli.unschedule) args.insert(args.end(), {"/SC", "DAILY", "/ST", cli.schedule, "/TR", "\"" + script + "\""});
+        r = mkkit::runProgram(args, options);
+    } else {
+        std::string crontab;
+        if (!readCrontab(crontab)) {
+            std::printf("cannot read the crontab (is cron installed?): nothing was changed\n");
+            return 1;
+        }
+        const std::string next = crontabWith(crontab, name, cli.unschedule ? std::string() : cronLine(name, hour, minute, script));
+        const std::string file = script + ".crontab";
+        if (!mkcontract::writeFile(file, next)) {
+            std::printf("cannot write %s\n", file.c_str());
+            return 1;
+        }
+        r = mkkit::runProgram({"crontab", file}, options);
+        std::error_code ec;
+        std::filesystem::remove(mkcontract::pathOf(file), ec);
+    }
+    if (r.exitCode != 0) {
+        std::printf("the system's scheduler refused: %s\n", r.output.c_str());
+        return 1;
+    }
+    if (cli.unschedule) {
+        std::error_code ec;
+        std::filesystem::remove(mkcontract::pathOf(script), ec);
+        std::printf("%s: no longer scheduled\n", name.c_str());
+    } else
+        std::printf("%s: every day at %s (%s)\n", name.c_str(), cli.schedule.c_str(), script.c_str());
+    return 0;
+}
+
 } // namespace
 
 bool Cli::take(int& i, int argc, char** argv) {
+    const std::string first = argv[i];
+    if (first == "--unschedule") return unschedule = true;
+    if (first == "--schedule" && i + 1 < argc) return schedule = argv[++i], true;
+    const int from = i;
+    if (!takeOne(i, argc, argv)) return false;
+    kept.insert(kept.end(), argv + from, argv + i + 1);
+    return true;
+}
+
+bool Cli::takeOne(int& i, int argc, char** argv) {
     const std::string a = argv[i];
     const auto flag = [&](const char* name, bool& out) { return a == name ? (out = true) : false; };
     if (flag("--list", list) || flag("--run-tests", runTests) || flag("--history", history) || flag("--mp-test", mpTest) || flag("--fail-on-flaky", failOnFlaky) ||
@@ -589,6 +679,7 @@ bool Cli::take(int& i, int argc, char** argv) {
 }
 
 int Cli::run() {
+    if (!schedule.empty() || unschedule) return setSchedule(*this);
     if (write.asked()) return writeScenario(*this);
     if (project.empty() && !file.empty()) project = projectAbove(file);
     if (check) return printCheck(*this);

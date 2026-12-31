@@ -8,6 +8,7 @@
 #include "mkqa/Runner.h"
 #include "mkqa/Triage.h"
 
+#include <mkkit/AssetPicker.h>
 #include <mkkit/FileDialog.h>
 #include <mkkit/ProjectIcons.h>
 #include <mkkit/Projects.h>
@@ -258,6 +259,7 @@ private:
         int frame = 120;
         std::string error;
     } m_new;
+    mkkit::AssetPicker m_scenes; // the project's scenes, for the scene fields
     std::vector<BuildRecord> m_builds; // the results kept so far
     std::map<std::string, TestChange> m_changes; // of the newest build of this system
     std::vector<Checklist> m_checklists;

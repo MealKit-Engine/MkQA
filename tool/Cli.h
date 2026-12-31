@@ -38,8 +38,15 @@ struct Cli {
     bool failOnFlaky = false, noResults = false;
     bool memoryCheck = false; // with runTests: the memory-checked build; its results aren't kept (times and history are the Release build's)
 
+    // Every day at that time, "03:00": the other options say what runs. unschedule: not anymore
+    std::string schedule;
+    bool unschedule = false;
+    std::string userDir;           // where the scheduled script goes
+    std::vector<std::string> kept; // the arguments taken, without the two above
+
     bool take(int& i, int argc, char** argv);
-    bool wanted() const { return check || list || runTests || history || !show.empty() || !issue.empty() || !makeScenario.empty() || !open.empty() || fields || !approve.empty() || !accept.empty() || write.asked(); }
+    bool takeOne(int& i, int argc, char** argv);
+    bool wanted() const { return !schedule.empty() || unschedule || check || list || runTests || history || !show.empty() || !issue.empty() || !makeScenario.empty() || !open.empty() || fields || !approve.empty() || !accept.empty() || write.asked(); }
     int run(); // the exit code
 };
 
