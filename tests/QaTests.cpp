@@ -984,6 +984,20 @@ void testProjectCheck([[maybe_unused]] const fs::path& root) {
     check = checkProject(project, {str(tools)});
     CHECK(check.errors == 1 && of(check, "assets/effects/a.fx").size() == 1 && noted(check, "MkFx: half of it") && noted(check, "MkAudio can't check files yet") && !fs::exists(root / "started"));
     CHECK(check.failures.size() == 1 && check.failures[0].find("MkUI ended with exit code 3") == 0 && check.failures[0].find("oops") != std::string::npos);
+    // The game checks its own tuning: not built, built with an engine that can't, and one that can
+    write(p / "assets" / "game.tuning", bytes("@format tuning 1\nsped 1\n"));
+    check = checkProject(project, {str(tools)});
+    CHECK(noted(check, "the game isn't built") && of(check, "assets/game.tuning").empty());
+    const fs::path game = p / "build" / "Release" / "bin" / "g_headless";
+    const auto built = [&](const std::string& script) {
+        write(game, bytes("#!/bin/sh\n" + script));
+        fs::permissions(game, fs::perms::owner_all);
+        check = checkProject(project, {str(tools)});
+    };
+    built("echo 'Unknown option: --check-files'\nexit 1\n");
+    CHECK(noted(check, "can't check files yet, so its tuning") && check.failures.size() == 1);
+    built("[ \"$1 $2\" = '--check-files --project' ] || exit 9\necho 'CHECK ok assets/game.tuning'\necho \"  warning line 2: unknown field 'sped'\"\necho 'CHECKED 1 file(s), 0 error(s), 1 warning(s)'\n");
+    CHECK(of(check, "assets/game.tuning").size() == 1 && of(check, "assets/game.tuning")[0].line == 2 && check.failures.size() == 1);
 #endif
 }
 
