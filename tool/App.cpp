@@ -268,6 +268,7 @@ bool App::useProject(const std::string& directory) {
     }
     stopRuns(); // the other project's tests
     m_project = p;
+    m_scenes.project = p.directory, m_scenes.extensions = {".scene"}, m_scenes.iconFont = iconFont;
     mkcontract::readProject(p.directory, m_info);
     if (m_remember && m_info.valid) mkcontract::addRecentProject(p.directory);
     m_known = mkcontract::knownProjects(20);

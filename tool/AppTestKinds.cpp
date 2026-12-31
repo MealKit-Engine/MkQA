@@ -350,7 +350,7 @@ void App::drawNewTest() {
     }
     if (m_new.kind != 1) {
         form::label(tr("Scene"));
-        inputText("##scene", m_new.scene, m_new.kind == 2 ? "scenes/arena.scene" : tr("the project's first scene"));
+        mkkit::assetField("##scene", m_new.scene, m_scenes);
     }
     if (m_new.kind == 2) {
         form::label(tr("Camera"), tr("Its place x y z in meters, then yaw and pitch in degrees"));

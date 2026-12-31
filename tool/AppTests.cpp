@@ -490,7 +490,7 @@ void App::drawRandom() {
     form::label(tr("Seed"), tr("Of the first run. The same seed gives the same input again"));
     if (ImGui::InputInt("##seed", &m_randomSeed)) m_randomSeed = std::max(m_randomSeed, 0);
     form::label(tr("Scene"));
-    inputText("##scene", m_randomScene, tr("the project's first scene"));
+    mkkit::assetField("##scene", m_randomScene, m_scenes);
     if (mkkit::actionButton(kIconPlay, tr("Run with Random Input"), {.iconFont = iconFont})) runRandom();
 }
 
@@ -621,7 +621,15 @@ void App::drawChecks(const TestItem& item) {
         form::label(name, about);
         if (const auto [changed, text] = field((std::string("##") + key).c_str(), doc.value(key), hint); changed) editScenario([&](ScenarioDoc& d) { d.setValue(key, text); });
     };
-    setting(tr("Scene"), "scene", nullptr, tr("the project's first scene"));
+    { // typed like the others, or picked
+        form::label(tr("Scene"));
+        const float button = ImGui::GetFrameHeight(), gap = ImGui::GetStyle().ItemInnerSpacing.x;
+        ImGui::SetNextItemWidth(std::max(button, ImGui::CalcItemWidth() - button - gap));
+        if (const auto [changed, text] = field("##scene", doc.value("scene"), tr("the project's first scene")); changed) editScenario([&](ScenarioDoc& d) { d.setValue("scene", text); });
+        ImGui::SameLine(0.0f, gap);
+        if (iconButton(kIconFolderOpen, tr("Pick a scene"))) ImGui::OpenPopup("##pickscene");
+        if (std::string picked = doc.value("scene"); m_scenes.popup("##pickscene", picked)) editScenario([&](ScenarioDoc& d) { d.setValue("scene", picked); });
+    }
     setting(tr("Seed"), "seed", nullptr, "1");
     setting(tr("Recording"), "inputs", tr("An input recording beside the file. Without one the bot plays"), tr("none, the bot plays"));
     setting(tr("Ticks"), "ticks", nullptr, tr("to the last check"));
