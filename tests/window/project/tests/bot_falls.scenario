@@ -1,0 +1,5 @@
+# falls off the arena
+seed 7
+ticks 400
+tick 90 slots[0].falls == 1
+tick 150 phase == Playing

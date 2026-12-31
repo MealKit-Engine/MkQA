@@ -393,10 +393,10 @@ void App::drawTests() {
     ImGui::EndDisabled();
     unsigned passed = 0, failed = 0, flaky = 0;
     for (const auto& [id, r] : m_results) passed += r.state == TestState::Passed, failed += r.state == TestState::Failed, flaky += r.state == TestState::Flaky;
-    ImGui::SameLine();
+    const std::string counts = flaky ? trf("%u passed, %u flaky, %u failed", passed, flaky, failed) : trf("%u passed, %u failed", passed, failed);
+    form::sameLineIfFits(ImGui::CalcTextSize(counts.c_str()).x); // a narrow panel: on the next line, not cut off
     ImGui::AlignTextToFramePadding();
-    if (flaky) ImGui::TextDisabled("%s", trf("%u passed, %u flaky, %u failed", passed, flaky, failed).c_str());
-    else ImGui::TextDisabled("%s", trf("%u passed, %u failed", passed, failed).c_str());
+    ImGui::TextDisabled("%s", counts.c_str());
 
     if (!m_changedSource.empty()) {
         const std::filesystem::path changed = mkcontract::pathOf(m_changedSource).lexically_relative(mkcontract::pathOf(m_project.directory));
@@ -862,7 +862,7 @@ void App::drawChecklistsPanel() {
     }
     ImGui::SameLine();
     if (iconButton(kIconLaunch, tr("Edit Checklist"), tr("Opens the text file: \"## section\" and \"- item\" lines"))) SDL_OpenURL(("file:///" + list->file).c_str());
-    ImGui::SameLine();
+    form::sameLineIfFits(mkkit::actionButtonWidth(kIconAdd, tr("New Checklist..."), {.iconFont = iconFont}));
     make();
 
     // The build the answers are for: the one that is built now
