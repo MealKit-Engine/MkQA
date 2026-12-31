@@ -5,6 +5,7 @@
 #include "mkqa/Reports.h"
 #include "mkqa/Bisect.h"
 #include "mkqa/Build.h"
+#include "mkqa/Coverage.h"
 #include "mkqa/Health.h"
 #include "mkqa/History.h"
 #include "mkqa/Mute.h"
@@ -1246,6 +1247,22 @@ void testHealth() {
     CHECK(healthText(v, reports).find("new: at B") != std::string::npos);
 }
 
+void testFrames() {
+    CHECK(parseFrames("").empty());
+    const std::vector<float> frames = parseFrames("16.6\n16.7\n40.0\n16.5\n24.0\n");
+    CHECK(frames.size() == 5);
+    CHECK(hitches(frames).size() == 1 && hitches(frames)[0] == 2);
+    CHECK(hitches(parseFrames("2\n2\n5\n2\n")).empty()); // twice as long, but too short to notice
+}
+
+void testCoverage() {
+    const std::string lcov = "SF:/g/source/a.cpp\nDA:1,1\nLF:10\nLH:5\nend_of_record\nSF:/g/build/x.h\nLF:4\nLH:4\nend_of_record\nSF:/engine/y.cpp\nLF:9\nLH:1\nend_of_record\nSF:/g/source/b.cpp\nLF:10\nLH:0\nend_of_record\n";
+    const Coverage c = parseLcov(lcov, "/g");
+    CHECK(c.files.size() == 2 && c.files[0].file == "source/b.cpp" && c.lines == 20 && c.hit == 5);
+    CHECK(coverageText(c).find("25.0%  5/20") != std::string::npos);
+    CHECK(parseLcov(lcov, "C:\\g").files.empty());
+}
+
 void testNotify() {
     CHECK(notifyBody("https://hooks.slack.com/x", "a \"b\"\n\\") == "{\"text\": \"a \\\"b\\\"\\n\\\\\"}");
     CHECK(notifyBody("https://discord.com/api/webhooks/1/x", "hi") == "{\"content\": \"hi\"}");
@@ -1281,6 +1298,8 @@ int main() {
     testMute(root);
     testHealth();
     testNotify();
+    testCoverage();
+    testFrames();
     testProject(root);
     testProjectCheck(root);
     testTests(root);

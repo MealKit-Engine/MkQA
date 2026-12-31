@@ -116,6 +116,40 @@ void App::acceptNumbers(const TestItem& item) {
     setStatus(trf("The numbers of %s are the usual ones now", item.id.c_str()), false);
 }
 
+// Every frame of the last run on this PC, from the file the game wrote: a hitch stands out, where an average hides it
+void App::drawFrames(const std::string& run) {
+    const std::string path = mkcontract::joinPath(mkcontract::joinPath(workFolder(m_project), "performance"), run + ".txt.frames");
+    std::error_code ec;
+    const auto time = std::filesystem::last_write_time(mkcontract::pathOf(path), ec);
+    if (ec) return;
+    const std::string key = path + "|" + std::to_string(time.time_since_epoch().count());
+    if (key != m_framesKey) {
+        std::string text;
+        mkcontract::readFile(path, text);
+        m_framesKey = key, m_frames = parseFrames(text), m_hitches = hitches(m_frames);
+    }
+    if (m_frames.empty()) return;
+    form::section(tr("Every frame of the last run"));
+    float worst = 0.0f;
+    double seconds = 0.0, worstSecond = 0.0;
+    for (size_t i = 0; i < m_frames.size(); ++i) {
+        if (m_frames[i] > worst) worst = m_frames[i], worstSecond = seconds / 1000.0;
+        seconds += m_frames[i];
+    }
+    ImGui::TextDisabled("%s", trf("%u frames, %u hitch(es), the longest %.1f ms at %.1f s", static_cast<unsigned>(m_frames.size()), static_cast<unsigned>(m_hitches.size()), static_cast<double>(worst), worstSecond).c_str());
+    // At most one bar a pixel, each the longest frame it stands for, so no hitch gets lost
+    const float width = ImGui::GetContentRegionAvail().x;
+    const size_t bars = std::min(m_frames.size(), static_cast<size_t>(std::max(1.0f, width)));
+    std::vector<float> shown(bars, 0.0f);
+    for (size_t i = 0; i < m_frames.size(); ++i) shown[i * bars / m_frames.size()] = std::max(shown[i * bars / m_frames.size()], m_frames[i]);
+    ImGui::PlotHistogram("##frames", shown.data(), static_cast<int>(bars), 0, nullptr, 0.0f, std::max(worst, 1.0f), ImVec2(width, 90.0f * form::dpi()));
+    if (ImGui::IsItemHovered()) {
+        const float at = (ImGui::GetMousePos().x - ImGui::GetItemRectMin().x) / std::max(1.0f, width);
+        const size_t bar = std::min(bars - 1, static_cast<size_t>(std::max(0.0f, at) * static_cast<float>(bars)));
+        ImGui::SetTooltip("%.1f ms", static_cast<double>(shown[bar]));
+    }
+}
+
 void App::drawPerformance(const TestItem& item) {
     const auto test = std::find_if(m_perfTests.begin(), m_perfTests.end(), [&](const PerfTest& t) { return t.name == item.name; });
     if (test == m_perfTests.end()) return;
@@ -180,6 +214,7 @@ void App::drawPerformance(const TestItem& item) {
         }
         ImGui::EndTable();
     }
+    drawFrames(item.name);
     ImGui::TextDisabled("%s", test->slower > 0.0 ? trf("Fails over a budget, or when %d%% more than usual on the same PC", static_cast<int>(std::lround(test->slower))).c_str() : tr("Fails over a budget"));
 
     if (series) {

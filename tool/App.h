@@ -3,6 +3,7 @@
 // MkQA screen: docked panels - the game's reports, its tests, checklists and the history of results on the left (tabs), the chosen report or
 // test on the right. App.cpp has the frame, AppReports.cpp and AppTests.cpp the panels; window/fonts/loop are in main.cpp.
 #include "Loader.h"
+#include "mkqa/Coverage.h"
 #include "mkqa/Health.h"
 #include "mkqa/Mute.h"
 #include "mkqa/History.h"
@@ -120,6 +121,7 @@ private:
     void drawTestHistory(const std::string& id);
     // The other two kinds of tests (AppTestKinds.cpp)
     void drawPerformance(const TestItem& item);
+    void drawFrames(const std::string& run);
     void drawPicture(const TestItem& item);
     void drawNewTest(); // the button and its popup
     void acceptNumbers(const TestItem& item);
@@ -129,9 +131,11 @@ private:
     void drawChecklistsPanel();
     void drawHistoryPanel();
     void drawHealth(); // reports and crash places by game version
+    void drawCoverage();
+    void startCoverageRun();
     // Building the game and looking for the change that broke a test, one at a time in the background (mkkit/Jobs.h)
     void startBuild(std::vector<TestItem> then); // then: the tests to run when it worked
-    void startBisect(const std::string& test);
+    void startBisect(const std::string& test, bool engine);
     void pollJob();
     void drawMute(const TestResult& result);
     const Muted* muted(const std::string& test) const;
@@ -296,6 +300,12 @@ private:
     std::string m_today;
     char m_muteWhy[256] = {};
     int m_muteDays = 14;
+    std::string m_framesKey;           // the frame times file read, and when it was written
+    std::vector<float> m_frames;
+    std::vector<size_t> m_hitches;
+    Coverage m_coverage;
+    bool m_coverageRead = false;
+    std::string m_coverageOutput;
     std::vector<VersionHealth> m_health;
     std::string m_healthKey;           // what it was counted from
 };

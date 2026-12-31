@@ -200,6 +200,29 @@ std::vector<std::string> perfArgs(const std::string& game, const PerfTest& t, co
     return args;
 }
 
+std::vector<float> parseFrames(const std::string& text) {
+    std::vector<float> out;
+    const char* at = text.c_str();
+    for (;;) {
+        char* end = nullptr;
+        const float ms = std::strtof(at, &end);
+        if (end == at) return out;
+        if (ms >= 0.0f) out.push_back(ms);
+        at = end;
+    }
+}
+
+std::vector<size_t> hitches(const std::vector<float>& frames) {
+    std::vector<size_t> out;
+    if (frames.empty()) return out;
+    std::vector<float> sorted = frames;
+    std::nth_element(sorted.begin(), sorted.begin() + static_cast<std::ptrdiff_t>(sorted.size() / 2), sorted.end());
+    const float usual = sorted[sorted.size() / 2], limit = std::max(usual * 2.0f, usual + 8.0f);
+    for (size_t i = 0; i < frames.size(); ++i)
+        if (frames[i] > limit) out.push_back(i);
+    return out;
+}
+
 bool parsePerfRun(const std::string& output, const std::string& report, PerfRun& out) {
     out = {};
     size_t at = output.rfind("\nBENCHMARK ");

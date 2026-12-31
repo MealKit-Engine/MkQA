@@ -1,5 +1,6 @@
 #include "mkqa/Runner.h"
 
+#include "mkqa/Coverage.h"
 #include "mkqa/History.h"
 
 #include <mkcontract/Files.h>
@@ -301,12 +302,12 @@ bool parseScreenCheck(const std::string& output, uint32_t& screens, uint32_t& fa
 }
 
 bool itemTask(const Project& project, const TestItem& item, const std::vector<BuildRecord>& builds, const RunSettings& s, RunTask& out, std::string& error) {
-    if (s.memoryCheck) {
+    if (s.memoryCheck || s.coverage) {
         out = {};
         out.id = item.id, out.file = item.file;
-        if (item.kind != TestKind::Scenario) return error = "performance, picture, save and screen tests don't run with memory checks", false;
-        const std::string headless = memoryExe(project);
-        if (headless.empty()) return error = "the game isn't built with memory checks (build.ps1 -Config Sanitize)", false;
+        if (item.kind != TestKind::Scenario) return error = "performance, picture, save and screen tests don't run with memory checks or coverage", false;
+        const std::string headless = s.coverage ? coverageExe(project) : memoryExe(project);
+        if (headless.empty()) return error = s.coverage ? "the game isn't built for coverage (build.ps1 -Config Coverage)" : "the game isn't built with memory checks (build.ps1 -Config Sanitize)", false;
         if (!scenarioTask(project, headless, item, s, out, error)) return false;
         if (!s.timeoutSeconds) out.timeoutSeconds = kScenarioTimeout * 4; // checked code is several times slower
         return true;
@@ -448,6 +449,7 @@ TestResult runTask(const RunTask& task, const std::function<bool()>& stopRequest
             break;
         }
         if (task.perf || task.shot) removeFile(task.shot ? task.drawn : task.picture); // an old one would pass for this run's
+        if (task.perf) removeFile(task.picture + ".frames");
         if (!task.hashFolder.empty()) {
             std::error_code ec;
             fs::create_directories(mkcontract::pathOf(task.hashFolder), ec);
@@ -474,6 +476,8 @@ TestResult runTask(const RunTask& task, const std::function<bool()>& stopRequest
         if (task.perf) {
             PerfRun one;
             passed = !limit && done.exitCode == 0 && parsePerfRun(done.output, readText(task.picture), one);
+            if (const std::vector<float> frames = passed ? parseFrames(readText(task.picture + ".frames")) : std::vector<float>(); !frames.empty())
+                one.values.emplace_back("hitches", static_cast<double>(hitches(frames).size()));
             if (passed) perf.push_back(one.values), r.perf.pc = one.pc;
             else failures.push_back(limit ? timeoutMessage(limit) : programProblem(done.output, done.exitCode, "the game ended without a benchmark"));
         } else if (task.shot) {

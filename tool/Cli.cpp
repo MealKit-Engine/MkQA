@@ -2,6 +2,7 @@
 
 #include "mkqa/Bisect.h"
 #include "mkqa/Build.h"
+#include "mkqa/Coverage.h"
 #include "mkqa/Health.h"
 #include "mkqa/History.h"
 #include "mkqa/Mute.h"
@@ -140,6 +141,13 @@ void tellChannel(const Cli& cli, const Project& project, const std::string& text
 }
 
 int runTests(const Cli& cli) {
+    if (cli.coverage && cli.memoryCheck) {
+        std::printf("--coverage and --memory-check use different builds: one at a time\n");
+        return 1;
+    }
+    // Both run scenarios and random input with their own build, and say nothing about the Release build's times
+    const bool special = cli.coverage || cli.memoryCheck;
+    const char* config = cli.coverage ? "Coverage" : cli.memoryCheck ? "Sanitize" : "Release";
     Project project;
     if (!openProject(cli.project, project)) return 1;
     const QaSettings settings = readQaSettings(project);
@@ -154,19 +162,20 @@ int runTests(const Cli& cli) {
         mkkit::reportProgress(p);
         std::printf("building...\n");
         std::fflush(stdout);
-        const BuildOutcome built = buildGame(project, buildRoot(project), cli.memoryCheck ? "Sanitize" : "Release", [] { return mkkit::jobStopRequested(); });
+        const BuildOutcome built = buildGame(project, buildRoot(project), config, [] { return mkkit::jobStopRequested(); });
         if (!built.ok) {
             std::printf("%s\nthe build %s: no test ran\n", lastLines(built.output, 40).c_str(), built.stopped ? "was stopped" : "failed");
             if (!built.stopped) tellChannel(cli, project, "the build failed, no test ran\n" + lastLines(built.output, 10));
             return 1;
         }
     }
-    const std::string headless = cli.memoryCheck ? memoryExe(project) : headlessExe(project);
+    const std::string headless = cli.coverage ? coverageExe(project) : cli.memoryCheck ? memoryExe(project) : headlessExe(project);
     if (headless.empty()) {
-        std::printf("Build the game first: no %s_headless in %s/build/<os>/%s/bin\n", project.name.c_str(), buildRoot(project).c_str(), cli.memoryCheck ? "Sanitize" : "Release");
+        std::printf("Build the game first: no %s_headless in %s/build/<os>/%s/bin\n", project.name.c_str(), buildRoot(project).c_str(), config);
         return 1;
     }
     if (cli.memoryCheck) memoryCheckEnvironment();
+    if (std::string error; cli.coverage && !startCoverage(project, error)) return std::printf("%s\n", error.c_str()), 1;
     std::vector<std::string> tags = cli.tags;
     if (!cli.suite.empty()) {
         const auto it = std::find_if(settings.suites.begin(), settings.suites.end(), [&](const QaSettings::Suite& s) { return s.name == cli.suite; });
@@ -184,7 +193,7 @@ int runTests(const Cli& cli) {
     RunSettings run;
     run.retries = cli.retry >= 0 ? static_cast<unsigned>(cli.retry) : settings.retries;
     run.repeat = cli.repeat, run.soakSeconds = cli.soak, run.timeoutSeconds = cli.timeout;
-    run.memoryCheck = cli.memoryCheck;
+    run.memoryCheck = cli.memoryCheck, run.coverage = cli.coverage;
     std::vector<RunTask> tasks;
     std::map<std::string, TestResult> done; // by id
     std::vector<std::string> order;
@@ -204,9 +213,9 @@ int runTests(const Cli& cli) {
         const auto is = [&](const std::string& s) { return s.rfind(kind, 0) == 0; };
         return std::any_of(tags.begin(), tags.end(), is) || std::any_of(cli.names.begin(), cli.names.end(), is);
     };
-    const bool performance = !cli.memoryCheck && (cli.performance || asked("performance")), pictures = !cli.memoryCheck && (cli.pictures || asked("picture"));
-    const bool saves = !cli.memoryCheck && (cli.saves || asked("save"));
-    const bool screens = !cli.memoryCheck && (cli.screens || asked("screens"));
+    const bool performance = !special && (cli.performance || asked("performance")), pictures = !special && (cli.pictures || asked("picture"));
+    const bool saves = !special && (cli.saves || asked("save"));
+    const bool screens = !special && (cli.screens || asked("screens"));
     std::vector<std::string> problems;
     if (performance) readPerfTests(project, &problems);
     if (pictures) readShots(project, &problems);
@@ -224,10 +233,10 @@ int runTests(const Cli& cli) {
         RandomInput input{cli.seed + i, cli.players, cli.ticks ? cli.ticks : 1800, cli.scene};
         if (!named(randomName(input))) continue;
         const bool ok = randomTask(project, headless, input, run, task, error);
-        if (ok && run.memoryCheck && !run.timeoutSeconds) task.timeoutSeconds = kScenarioTimeout * 4;
+        if (ok && (run.memoryCheck || run.coverage) && !run.timeoutSeconds) task.timeoutSeconds = kScenarioTimeout * 4;
         add(ok, task, error);
     }
-    if (cli.mpTest && cli.memoryCheck) std::printf("warning: --mp-test doesn't run with memory checks\n");
+    if (cli.mpTest && special) std::printf("warning: --mp-test doesn't run with memory checks or coverage\n");
     else if (cli.mpTest)
         for (const MpCase& c : mpMatrix(cli.ticks, cli.clients, cli.lag, cli.jitter, cli.loss))
             if (named(mpCaseName(c))) add(true, mpTask(project, c, run), {});
@@ -312,7 +321,13 @@ int runTests(const Cli& cli) {
 
     int code = failed || (flaky && cli.failOnFlaky) ? 1 : 0;
     if (!cli.junit.empty() && !writePage(cli.junit, junitXml(gameName(project), cases))) code = 1;
-    const bool noResults = cli.noResults || cli.memoryCheck;
+    if (cli.coverage) {
+        Coverage coverage;
+        std::string why;
+        if (finishCoverage(project, headless, coverage, why)) std::printf("\n%sreport: %s\n", coverageText(coverage).c_str(), mkcontract::joinPath(mkcontract::joinPath(coverageFolder(project), "html"), "index.html").c_str());
+        else std::printf("no coverage: %s\n", why.c_str()), code = 1;
+    }
+    const bool noResults = cli.noResults || special;
     if (noResults && cli.html.empty()) return code;
     std::string build;
     for (const TestResult& r : results)
@@ -356,8 +371,8 @@ int printHistory(const Cli& cli) {
 int findChange(const Cli& cli) {
     BisectRequest request;
     if (!openProject(cli.project, request.project)) return 1;
-    request.test = cli.bisect, request.bad = cli.bad, request.good = cli.good;
-    if (request.good.empty()) {
+    request.test = cli.bisect, request.bad = cli.bad, request.good = cli.good, request.engine = cli.engineCommits;
+    if (request.good.empty() && !request.engine) { // the history knows the game's commits only
         const std::string folder = cli.results.empty() ? resultsFolder(request.project, readQaSettings(request.project)) : cli.results;
         request.good = lastPassedCommit(readResults(folder), request.test);
         request.remembered = true;
@@ -754,7 +769,7 @@ bool Cli::takeOne(int& i, int argc, char** argv) {
     const auto flag = [&](const char* name, bool& out) { return a == name ? (out = true) : false; };
     if (flag("--list", list) || flag("--run-tests", runTests) || flag("--history", history) || flag("--mp-test", mpTest) || flag("--fail-on-flaky", failOnFlaky) ||
         flag("--no-results", noResults) || flag("--fields", fields) || flag("--performance", performance) || flag("--pictures", pictures) || flag("--saves", saves) || flag("--screens", screens) ||
-        flag("--check", check) || flag("--memory-check", memoryCheck) || flag("--build", build) || flag("--health", health) || (a == "--check-all" && (check = checkAll = true)) || write.take(i, argc, argv))
+        flag("--check", check) || flag("--memory-check", memoryCheck) || flag("--coverage", coverage) || flag("--build", build) || flag("--health", health) || flag("--engine", engineCommits) || (a == "--check-all" && (check = checkAll = true)) || write.take(i, argc, argv))
         return true;
     if (i + 1 >= argc) return false;
     const std::string v = argv[i + 1];

@@ -4,7 +4,7 @@
 //   <project>/qa/performance.txt
 //     @format qa-performance 1
 //     run <name> [scene <file>] [seconds 10] [warmup 3] [seed 1] [size 1280x720] [quality 0-2] [runs 3]
-//     budget [<name>] <value> <limit>      frame, p99, worst, tick, gpu (ms), memory, gpumemory (MB), load (ms), allocations; no name: every run
+//     budget [<name>] <value> <limit>      frame, p99, worst, tick, gpu (ms), memory, gpumemory (MB), load (ms), allocations, hitches; no name: every run
 //     slower [<name>] <percent>            how much slower than usual fails (usual: 20; 0 looks at the budgets only)
 // Numbers only compare on the same PC, so they are kept with its processor and graphics card.
 #include "mkqa/Reports.h"
@@ -26,6 +26,7 @@ inline constexpr PerfMetric kPerfMetrics[] = {
     {"frame", "Frame time", "ms", 0.3, 2},   {"p99", "1% worst frames", "ms", 1.0, 2}, {"worst", "Worst frame", "ms", -1.0, 2},
     {"tick", "Tick time", "ms", 0.1, 3},     {"gpu", "GPU time", "ms", 0.3, 2},        {"memory", "Memory", "MB", 32.0, 0},
     {"gpumemory", "GPU memory", "MB", 32.0, 0}, {"load", "Load time", "ms", 300.0, 0}, {"allocations", "Allocations per frame", "", 1.0, 2},
+    {"hitches", "Hitches", "", -1.0, 0}, // counted from the frame times (engine module game 0.2.94)
 };
 const PerfMetric* perfMetric(const std::string& key); // nullptr: there is none
 std::string perfText(const PerfMetric& metric, double value); // "8.25 ms"
@@ -58,6 +59,11 @@ struct PerfRun {
 };
 bool parsePerfRun(const std::string& output, const std::string& report, PerfRun& out); // the BENCHMARK line, and benchmark.txt for the PC
 PerfValues middleValues(const std::vector<PerfValues>& runs);
+
+// The time of every frame of a run, in ms: the file the game writes beside its report, <report>.frames. Empty with an older engine
+std::vector<float> parseFrames(const std::string& text);
+// A frame that stands out of its run: over twice the usual frame (the median) and at least 8 ms over it
+std::vector<size_t> hitches(const std::vector<float>& frames);
 
 // What is wrong with these numbers. before: of the last builds on this PC, for what is usual
 std::vector<std::string> perfProblems(const PerfTest& test, const PerfValues& now, const std::vector<PerfValues>& before);

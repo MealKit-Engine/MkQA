@@ -36,10 +36,12 @@ struct Cli {
     int jobs = -1, retry = -1; // -1: as the project's settings say
     double soak = 0.0;
     bool failOnFlaky = false, noResults = false;
+    bool coverage = false;   // with runTests: the build that counts which lines of the game ran
     bool memoryCheck = false; // with runTests: the memory-checked build; its results aren't kept (times and history are the Release build's)
 
     bool build = false;          // with runTests: build the game first
     std::string bisect, good, bad; // the test whose breaking change is looked for, between two commits
+    bool engineCommits = false;  // with bisect: the engine's commits, not the game's
     bool health = false;         // reports and crash places by game version
     std::string shard;           // "2/4": this machine runs the second quarter of the tests
     std::string notify;          // a webhook that is told when the run fails (else MKQA_NOTIFY)
