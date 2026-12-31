@@ -160,7 +160,8 @@ MkQA --write <name>.scenario --from <text file> --project <folder> [--base <text
                                      tests/<name>.scenario gets that text when the engine could read it (MealKit-Contract,
                                      "Writing asset files"); --undo-write <name>.scenario takes the last one back
 MkQA --check --project <folder>      every file of the project: what is wrong whatever the format, then what each installed tool finds in
-                                     its own (MealKit-Contract, docs/FORMATS.md). Exit code 1 on an error. What couldn't be checked is said
+                                     its own (MealKit-Contract, docs/FORMATS.md), and what the built game finds in its tuning and
+                                     game.compose. Exit code 1 on an error. What couldn't be checked is said
      --tool-path <folder>            looks for tools there first (can be repeated)
      --check-all                     also names the files nothing is wrong with
 MkQA --run-tests [...]               exit code 1 on a failure
