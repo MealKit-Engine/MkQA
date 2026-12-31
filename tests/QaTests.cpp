@@ -3,7 +3,12 @@
 
 #include <mkkit/StringsTest.h>
 #include "mkqa/Reports.h"
+#include "mkqa/Bisect.h"
+#include "mkqa/Build.h"
+#include "mkqa/Health.h"
 #include "mkqa/History.h"
+#include "mkqa/Mute.h"
+#include "mkqa/Notify.h"
 #include "mkqa/ProjectCheck.h"
 #include "mkqa/Tests.h"
 #include "mkqa/Triage.h"
@@ -1184,6 +1189,71 @@ void testSchedule() {
     CHECK(crontabWith(other + line + "\n", name, "") == other);
 }
 
+void testBisect() {
+    for (size_t commits = 1; commits <= 9; ++commits)
+        for (size_t broke = 0; broke < commits; ++broke) {
+            size_t asked = 0;
+            const BisectRange r = bisect(commits, [&](size_t i) { return ++asked, i >= broke ? Verdict::Bad : Verdict::Good; });
+            CHECK(r.first == broke && r.last == broke && !r.stopped && asked <= 4);
+        }
+    // Commits 3 and 4 don't build, 4 broke it: it is one of 3, 4 or 5
+    const BisectRange r = bisect(8, [](size_t i) { return i == 3 || i == 4 ? Verdict::Skip : i > 4 ? Verdict::Bad : Verdict::Good; });
+    CHECK(r.first == 3 && r.last == 5);
+    CHECK(bisect(5, [](size_t) { return Verdict::Good; }, [] { return true; }).stopped);
+
+    std::vector<BuildRecord> builds(3);
+    builds[0].commit = "aaa111", builds[1].commit = "bbb222+", builds[2].commit = "ccc333";
+    for (BuildRecord& b : builds) b.tests.push_back({"t", TestState::Passed, 1.0, 1, 0, "", ""});
+    builds[2].tests[0].state = TestState::Failed;
+    CHECK(lastPassedCommit(builds, "t") == "aaa111"); // not the one built with uncommitted files
+    CHECK(lastPassedCommit(builds, "other").empty());
+}
+
+void testMute(const fs::path& root) {
+    Project project;
+    project.directory = (root / "muted").string();
+    fs::create_directories(root / "muted");
+    std::string error;
+    CHECK(readMuted(project).empty());
+    CHECK(muteTest(project, {"bot [seed 2]", "2027-01-05", "issue #3 | really"}, error));
+    CHECK(muteTest(project, {"mp_test", "", "port"}, error));
+    CHECK(muteTest(project, {"bot [seed 2]", "2027-02-01", "again"}, error));
+    const std::vector<Muted> muted = readMuted(project);
+    CHECK(muted.size() == 2);
+    CHECK(mutedTest(muted, "bot [seed 2]", "2027-02-01 10:00") != nullptr);
+    CHECK(mutedTest(muted, "bot [seed 2]", "2027-02-02 10:00") == nullptr);
+    CHECK(mutedTest(muted, "mp_test", "2099-01-01") != nullptr);
+    CHECK(mutedTest(muted, "bot", "2027-01-01") == nullptr);
+    CHECK(unmuteTest(project, "mp_test", error) && readMuted(project).size() == 1);
+    CHECK(dateAfter("2026-12-31 09:00", 14) == "2027-01-14");
+    CHECK(dateAfter("2028-02-28", 1) == "2028-02-29");
+}
+
+void testHealth() {
+    const auto report = [](Kind kind, const char* version, const char* site, const char* stamp) {
+        Report r;
+        r.loaded = true, r.entry.kind = kind, r.entry.name = stamp, r.entry.stamp = stamp;
+        r.info = {{"gameVersion", version}};
+        r.crashSite = site, r.crashKey = site;
+        return r;
+    };
+    const std::vector<Report> reports = {report(Kind::Crash, "0.10.0", "at A", "3"), report(Kind::Crash, "0.10.0", "at B", "4"), report(Kind::Crash, "0.9.0", "at A", "1"),
+                                         report(Kind::Bug, "0.9.0", "", "2"), report(Kind::Replay, "0.10.0", "", "5")};
+    const std::vector<VersionHealth> v = versionHealth(reports);
+    CHECK(v.size() == 2 && v[0].version == "0.10.0" && v[1].version == "0.9.0");
+    CHECK(v[0].crashes == 2 && v[0].places == 2 && v[0].matches == 1 && v[0].added.size() == 1 && v[0].added[0] == 1);
+    CHECK(v[1].crashes == 1 && v[1].bugs == 1 && v[1].added.empty());
+    CHECK(healthText(v, reports).find("new: at B") != std::string::npos);
+}
+
+void testNotify() {
+    CHECK(notifyBody("https://hooks.slack.com/x", "a \"b\"\n\\") == "{\"text\": \"a \\\"b\\\"\\n\\\\\"}");
+    CHECK(notifyBody("https://discord.com/api/webhooks/1/x", "hi") == "{\"content\": \"hi\"}");
+    CHECK(isWebAddress("https://example.com/hook"));
+    CHECK(!isWebAddress("file:///etc/passwd") && !isWebAddress("@x") && !isWebAddress("https://a b"));
+    CHECK(lastLines("a\nb\nc\n", 2) == "b\nc" && lastLines("a", 5) == "a" && lastLines("", 3).empty());
+}
+
 int main() {
     testSchedule();
     testMemoryCheck();
@@ -1207,6 +1277,10 @@ int main() {
     testSaves(root);
     testScreens(root);
     testJunit();
+    testBisect();
+    testMute(root);
+    testHealth();
+    testNotify();
     testProject(root);
     testProjectCheck(root);
     testTests(root);

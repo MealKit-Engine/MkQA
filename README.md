@@ -50,6 +50,10 @@ The game writes these files into its per-game user folder (`%LOCALAPPDATA%\<proj
 - **A screen check** has MkUI lay out every screen of the game, in each resolution and language, and again with stand-in texts a third longer. It fails on a text that is cut or runs over the edge of the screen. No screen or GPU is needed. A text that is meant to be like that gets a line in `art/ui/checks.txt`.
 - **A daily run** needs no one there: `--schedule 03:00` hands the run to the Task Scheduler (Windows) or cron, with the options given beside it. The results go to the build history as usual, and a report of the last one to `build/mkqa/scheduled.html`. It does not build the game first. On Linux, tests that need a screen don't run from cron.
 - **Checklists**: what people check by hand, with who found what in which build.
+- **Build first** (in the run settings) builds the game with the engine's build script before every run; **Build the Game** appears when the build is older than the code or there is none.
+- **Find the Change**: on a failing test, MkQA builds earlier commits in a copy of the repository (`git worktree` under `build/mkqa/bisect`; your files aren't touched), runs the test as it is now on each, and names the commit that broke it. It starts at the last commit the test passed in, and without one it goes 1, 2, 4, 8 ... commits back. A commit that doesn't build is stepped over. It needs a game with its own build (not a sample inside the engine) in a git repository; a change in the engine itself isn't found.
+- **Mute...**: a known failure that doesn't fail the run while somebody works on it, for 14 days unless said otherwise. It still runs and shows what it found.
+- **Reports by game version** (Build History): crashes, the places they happen, the places no older version had, bug reports and desyncs.
 - **Build History**: what broke, was fixed or got slower in the last build, and every test over the builds. **Export Build History...** writes it as one HTML page.
 
 ## Files of a project
@@ -84,6 +88,14 @@ In a scenario, MkQA's own lines are comments, so the engine runs the file as bef
 ```
 
 `param` gives one run per value of `seed`, `scene`, `ticks` or `inputs`; several lines give every combination.
+
+`qa/muted.txt`, written by **Mute...**:
+
+```
+@format qa-muted 1
+# <test> | <until, or always> | <why>
+bot_falls | 2027-01-31 | issue 12
+```
 
 `qa/performance.txt`, for performance tests:
 
@@ -152,6 +164,9 @@ MkQA --check --project <folder>      every file of the project: what is wrong wh
      --check-all                     also names the files nothing is wrong with
 MkQA --run-tests [...]               exit code 1 on a failure
      --test a,b  --tag smoke,-slow  --suite quick          which ones (--test: a part of the name)
+     --build                                               builds the game first; a failed build fails the run
+     --shard 2/4                                           the second quarter of the tests, for four machines
+     --notify <webhook address>                            tells a Slack, Discord or Teams channel about failures (or set MKQA_NOTIFY)
      --jobs N  --retry N  --fail-on-flaky  --repeat N  --soak 10m  --timeout <seconds>   (600 s for a scenario)
      --random N [--seed N] [--players N] [--ticks N] [--scene <file>]
      --performance  --pictures  --saves                    these too: they need a screen (xvfb-run on a Linux server).
@@ -161,6 +176,9 @@ MkQA --schedule 03:00 --project <folder> [options above]   runs that every day w
      --memory-check                                        with the build that stops on memory errors (below)
      --mp-test [--clients 1,3] [--lag 0,80] [--jitter 0,20] [--loss 0,2] [--ticks N]
      --junit <file.xml>  --html <file>  --results <folder>  --no-results
+MkQA --bisect <test> [--good <commit>] [--bad <commit>]   the commit that broke it
+MkQA --health                        reports and crash places by game version
+MkQA --mute <test> [--until <date> | always] [--why <text>]     MkQA --unmute <test>
 MkQA --approve <name>,... | all      Approve Picture, for the pictures the last run drew
 MkQA --accept-performance <name>,... Accept as Usual
 MkQA --history [--results <folder>] [--html <file>]        the builds so far, and what broke in the last one

@@ -3,6 +3,8 @@
 // MkQA screen: docked panels - the game's reports, its tests, checklists and the history of results on the left (tabs), the chosen report or
 // test on the right. App.cpp has the frame, AppReports.cpp and AppTests.cpp the panels; window/fonts/loop are in main.cpp.
 #include "Loader.h"
+#include "mkqa/Health.h"
+#include "mkqa/Mute.h"
 #include "mkqa/History.h"
 #include "mkqa/Reports.h"
 #include "mkqa/Runner.h"
@@ -10,6 +12,7 @@
 
 #include <mkkit/AssetPicker.h>
 #include <mkkit/FileDialog.h>
+#include <mkkit/Jobs.h>
 #include <mkkit/ProjectIcons.h>
 #include <mkkit/Projects.h>
 #include <mkkit/Shell.h>
@@ -125,11 +128,19 @@ private:
     void dropPictures();
     void drawChecklistsPanel();
     void drawHistoryPanel();
+    void drawHealth(); // reports and crash places by game version
+    // Building the game and looking for the change that broke a test, one at a time in the background (mkkit/Jobs.h)
+    void startBuild(std::vector<TestItem> then); // then: the tests to run when it worked
+    void startBisect(const std::string& test);
+    void pollJob();
+    void drawMute(const TestResult& result);
+    const Muted* muted(const std::string& test) const;
     void refreshTests(); // the scenarios, their tags and the checklists
     void refreshHistory();
     const TestItem* selectedTest() const; // nullptr for mp_test and random input
     std::vector<TestItem> shownTests() const;
-    void run(const std::vector<TestItem>& items);
+    void run(const std::vector<TestItem>& items); // builds first when that is asked for
+    void runBuilt(const std::vector<TestItem>& items);
     void runSelected();
     void runRandom();
     void runMpTest();
@@ -276,6 +287,17 @@ private:
     double m_busySince = -1.0; // when the runs going on now began
     bool m_layoutDone = false, m_layoutReset = false, m_focusSearch = false;
     bool m_quit = false;
+    mkkit::Jobs m_job;
+    std::string m_jobProject;          // the project the job is for
+    std::vector<TestItem> m_afterBuild;
+    bool m_buildFirst = false;         // build before every run
+    std::string m_bisectTest, m_bisectOutput; // of the last search
+    std::vector<Muted> m_muted;        // qa/muted.txt
+    std::string m_today;
+    char m_muteWhy[256] = {};
+    int m_muteDays = 14;
+    std::vector<VersionHealth> m_health;
+    std::string m_healthKey;           // what it was counted from
 };
 
 } // namespace mkqa::tool

@@ -1,6 +1,11 @@
 #include "Cli.h"
 
+#include "mkqa/Bisect.h"
+#include "mkqa/Build.h"
+#include "mkqa/Health.h"
 #include "mkqa/History.h"
+#include "mkqa/Mute.h"
+#include "mkqa/Notify.h"
 #include "mkqa/ProjectCheck.h"
 #include "mkqa/Reports.h"
 #include "mkqa/Runner.h"
@@ -114,10 +119,48 @@ bool writePage(const std::string& path, const std::string& page) {
     return false;
 }
 
+// "2/4" → 1 of 4 (from 0). false: not such a text
+bool parseShard(const std::string& text, size_t& index, size_t& count) {
+    char* end = nullptr;
+    const unsigned long i = std::strtoul(text.c_str(), &end, 10);
+    if (*end != '/') return false;
+    const char* rest = end + 1;
+    const unsigned long n = std::strtoul(rest, &end, 10);
+    if (*end || end == rest || i < 1 || i > n || n > 1000) return false;
+    index = i - 1, count = n;
+    return true;
+}
+
+// Tells the webhook; that it can't doesn't change what the run said
+void tellChannel(const Cli& cli, const Project& project, const std::string& text) {
+    const char* set = std::getenv("MKQA_NOTIFY");
+    const std::string url = !cli.notify.empty() ? cli.notify : set ? set : "";
+    std::string error;
+    if (!url.empty() && !sendNotice(url, gameName(project) + " (" + userAtPc() + "): " + text, workFolder(project), error)) std::printf("warning: cannot send the notification: %s\n", error.c_str());
+}
+
 int runTests(const Cli& cli) {
     Project project;
     if (!openProject(cli.project, project)) return 1;
     const QaSettings settings = readQaSettings(project);
+    size_t shard = 0, shards = 1;
+    if (!cli.shard.empty() && !parseShard(cli.shard, shard, shards)) {
+        std::printf("--shard needs <which>/<of how many>, such as 2/4\n");
+        return 1;
+    }
+    if (cli.build) {
+        mkkit::JobProgress p;
+        p.what = "Building the game";
+        mkkit::reportProgress(p);
+        std::printf("building...\n");
+        std::fflush(stdout);
+        const BuildOutcome built = buildGame(project, buildRoot(project), cli.memoryCheck ? "Sanitize" : "Release", [] { return mkkit::jobStopRequested(); });
+        if (!built.ok) {
+            std::printf("%s\nthe build %s: no test ran\n", lastLines(built.output, 40).c_str(), built.stopped ? "was stopped" : "failed");
+            if (!built.stopped) tellChannel(cli, project, "the build failed, no test ran\n" + lastLines(built.output, 10));
+            return 1;
+        }
+    }
     const std::string headless = cli.memoryCheck ? memoryExe(project) : headlessExe(project);
     if (headless.empty()) {
         std::printf("Build the game first: no %s_headless in %s/build/<os>/%s/bin\n", project.name.c_str(), buildRoot(project).c_str(), cli.memoryCheck ? "Sanitize" : "Release");
@@ -145,7 +188,9 @@ int runTests(const Cli& cli) {
     std::vector<RunTask> tasks;
     std::map<std::string, TestResult> done; // by id
     std::vector<std::string> order;
+    size_t found = 0; // tests before they are split between machines
     const auto add = [&](bool ok, RunTask task, const std::string& error) {
+        if (found++ % shards != shard) return;
         order.push_back(task.id);
         if (ok) {
             tasks.push_back(std::move(task));
@@ -187,12 +232,16 @@ int runTests(const Cli& cli) {
         for (const MpCase& c : mpMatrix(cli.ticks, cli.clients, cli.lag, cli.jitter, cli.loss))
             if (named(mpCaseName(c))) add(true, mpTask(project, c, run), {});
     if (order.empty()) {
+        if (found) return std::printf("shard %s: none of the %zu tests is for this one\n", cli.shard.c_str(), found), 0;
         std::printf("No tests to run\n");
         return cli.names.empty() && tags.empty() ? 0 : 1; // a name or tag that finds nothing is a typing mistake
     }
 
     // In the order of the list, each as soon as the ones before it are there
-    int failed = 0, flaky = 0;
+    int failed = 0, flaky = 0, muted = 0;
+    std::string broken; // names of the tests that failed, for the notification
+    const std::vector<Muted> known = readMuted(project);
+    const std::string today = nowText();
     size_t printed = 0;
     std::vector<TestCase> cases;
     std::vector<TestResult> results;
@@ -202,8 +251,10 @@ int runTests(const Cli& cli) {
             if (it == done.end()) return;
             const TestResult& r = it->second;
             const bool ok = r.state != TestState::Failed;
-            failed += !ok, flaky += r.state == TestState::Flaky;
-            std::printf("%s ", r.state == TestState::Flaky ? "FLAKY" : ok ? "ok  " : "FAIL");
+            const Muted* quiet = ok ? nullptr : mutedTest(known, r.id, today);
+            failed += !ok && !quiet, muted += quiet != nullptr, flaky += r.state == TestState::Flaky;
+            if (!ok && !quiet) broken += "\n- " + r.id;
+            std::printf("%s ", r.state == TestState::Flaky ? "FLAKY" : ok ? "ok  " : quiet ? "MUTED" : "FAIL");
             if (r.file.empty() && r.runs == 1) std::printf("%s %s", r.id.c_str(), ok ? mpTestResult(r.output, 0, 0, 0).line.c_str() : "");
             else if (r.file.empty()) std::printf("%s", r.id.c_str());
             else if (!r.perf.values.empty()) {
@@ -215,10 +266,12 @@ int runTests(const Cli& cli) {
             else std::printf("%s checks=%u", r.id.c_str(), r.checks);
             if (r.runs > 1) std::printf(" runs=%u failed=%u", r.runs, r.failedRuns);
             std::printf("\n");
+            if (quiet) std::printf("     muted %s%s%s\n", quiet->until.empty() ? "for good" : ("until " + quiet->until).c_str(), quiet->why.empty() ? "" : ": ", quiet->why.c_str());
             for (const std::string& line : r.failures) std::printf("     %s\n", line.c_str());
             if (!ok && r.id.rfind("random ", 0) == 0) std::printf("     to run it again: %s\n", r.file.c_str());
             std::fflush(stdout);
             cases.push_back(testCase(r));
+            if (quiet) cases.back().skipped = true, cases.back().message = "muted: " + quiet->why + "\n" + cases.back().message;
             results.push_back(r);
         }
     };
@@ -252,7 +305,10 @@ int runTests(const Cli& cli) {
         std::printf("stopped: %zu of %zu tests ran\n", done.size(), order.size());
         return 1;
     }
-    std::printf("%zu passed, %d flaky, %d failed\n", results.size() - static_cast<size_t>(failed + flaky), flaky, failed);
+    std::printf("%zu passed, %d flaky, %d failed", results.size() - static_cast<size_t>(failed + flaky + muted), flaky, failed);
+    if (muted) std::printf(", %d muted", muted);
+    std::printf("\n");
+    if (failed) tellChannel(cli, project, std::to_string(failed) + " of " + std::to_string(results.size()) + " tests failed" + broken);
 
     int code = failed || (flaky && cli.failOnFlaky) ? 1 : 0;
     if (!cli.junit.empty() && !writePage(cli.junit, junitXml(gameName(project), cases))) code = 1;
@@ -294,6 +350,70 @@ int printHistory(const Cli& cli) {
         printChanges(builds, builds.size() - 1);
     }
     return cli.html.empty() || writePage(cli.html, htmlReport(gameName(project), builds, readPerfTests(project))) ? 0 : 1;
+}
+
+// --bisect: the commit that broke a test
+int findChange(const Cli& cli) {
+    BisectRequest request;
+    if (!openProject(cli.project, request.project)) return 1;
+    request.test = cli.bisect, request.bad = cli.bad, request.good = cli.good;
+    if (request.good.empty()) {
+        const std::string folder = cli.results.empty() ? resultsFolder(request.project, readQaSettings(request.project)) : cli.results;
+        request.good = lastPassedCommit(readResults(folder), request.test);
+        request.remembered = true;
+    }
+    size_t steps = 0;
+    const BisectResult r = findBreakingChange(
+        request,
+        [&](const std::string& line) {
+            std::printf("%s\n", line.c_str());
+            std::fflush(stdout);
+            mkkit::JobProgress p;
+            p.what = "Step " + std::to_string(++steps);
+            mkkit::reportProgress(p);
+        },
+        [] { return mkkit::jobStopRequested(); });
+    if (!r.found) return std::printf("not found: %s\n", r.error.c_str()), 1;
+    if (r.commits.size() == 1) std::printf("BROKE %s\n", r.commits[0].c_str());
+    else {
+        std::printf("BROKE one of these (the ones before the last don't build):\n");
+        for (const std::string& c : r.commits) std::printf("BROKE %s\n", c.c_str());
+    }
+    return 0;
+}
+
+// --health: how the versions of the game do
+int printHealth(const Cli& cli) {
+    Project project;
+    if (!openProject(cli.project, project)) return 1;
+    const QaSettings settings = readQaSettings(project);
+    const SymbolSource symbols = symbolSource(buildRoot(project), settings.symbols);
+    std::vector<Report> reports;
+    for (const Entry& e : allEntries(project, settings)) {
+        loadReport(e, reports.emplace_back());
+        resolveCrash(reports.back(), symbols);
+    }
+    const std::vector<VersionHealth> versions = versionHealth(reports);
+    std::printf("%s", versions.empty() ? "No reports yet\n" : healthText(versions, reports).c_str());
+    return 0;
+}
+
+// --mute, --unmute: qa/muted.txt
+int setMuted(const Cli& cli) {
+    Project project;
+    if (!openProject(cli.project, project)) return 1;
+    const bool mute = !cli.mute.empty();
+    const std::string test = mute ? cli.mute : cli.unmute;
+    const std::vector<TestItem> items = projectTests(project);
+    if (mute && std::none_of(items.begin(), items.end(), [&](const TestItem& i) { return i.id == test; }) && test.rfind("mp_test", 0) != 0 && test.rfind("random ", 0) != 0)
+        return std::printf("No test named %s\n", test.c_str()), 1;
+    std::string until = cli.until.empty() ? dateAfter(nowText(), 14) : cli.until == "always" ? std::string() : cli.until;
+    std::string error;
+    if (mute && !(muteTest(project, {test, until, cli.why}, error))) return std::printf("%s\n", error.c_str()), 1;
+    if (mute && mutedTest(readMuted(project), test, nowText()) == nullptr) return std::printf("--until %s: a date from today on (2027-01-31), or always\n", cli.until.c_str()), 1;
+    if (!mute && !unmuteTest(project, test, error)) return std::printf("%s\n", error.c_str()), 1;
+    std::printf("%s %s%s\n", mute ? "muted" : "unmuted", test.c_str(), !mute ? "" : until.empty() ? " for good" : (" until " + until).c_str());
+    return 0;
 }
 
 int makeScenario(const Cli& cli) {
@@ -634,7 +754,7 @@ bool Cli::takeOne(int& i, int argc, char** argv) {
     const auto flag = [&](const char* name, bool& out) { return a == name ? (out = true) : false; };
     if (flag("--list", list) || flag("--run-tests", runTests) || flag("--history", history) || flag("--mp-test", mpTest) || flag("--fail-on-flaky", failOnFlaky) ||
         flag("--no-results", noResults) || flag("--fields", fields) || flag("--performance", performance) || flag("--pictures", pictures) || flag("--saves", saves) || flag("--screens", screens) ||
-        flag("--check", check) || flag("--memory-check", memoryCheck) || (a == "--check-all" && (check = checkAll = true)) || write.take(i, argc, argv))
+        flag("--check", check) || flag("--memory-check", memoryCheck) || flag("--build", build) || flag("--health", health) || (a == "--check-all" && (check = checkAll = true)) || write.take(i, argc, argv))
         return true;
     if (i + 1 >= argc) return false;
     const std::string v = argv[i + 1];
@@ -644,6 +764,15 @@ bool Cli::takeOne(int& i, int argc, char** argv) {
     };
     if (a == "--project") project = v;
     else if (a == "--file") file = v;
+    else if (a == "--bisect") bisect = v;
+    else if (a == "--good") good = v;
+    else if (a == "--bad") bad = v;
+    else if (a == "--shard") shard = v;
+    else if (a == "--notify") notify = v;
+    else if (a == "--mute") mute = v;
+    else if (a == "--unmute") unmute = v;
+    else if (a == "--until") until = v;
+    else if (a == "--why") why = v;
     else if (a == "--show") show = v;
     else if (a == "--tool-path") toolPaths.push_back(v);
     else if (a == "--files") files = v;
@@ -684,6 +813,9 @@ int Cli::run() {
     if (project.empty() && !file.empty()) project = projectAbove(file);
     if (check) return printCheck(*this);
     if (fields) return printFields(*this);
+    if (!bisect.empty()) return findChange(*this);
+    if (health) return printHealth(*this);
+    if (!mute.empty() || !unmute.empty()) return setMuted(*this);
     if (!open.empty()) return openReport(*this);
     if (list) return printList(*this);
     if (!approve.empty() || !accept.empty()) return takeAsRight(*this);

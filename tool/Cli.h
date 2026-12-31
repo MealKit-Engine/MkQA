@@ -38,6 +38,12 @@ struct Cli {
     bool failOnFlaky = false, noResults = false;
     bool memoryCheck = false; // with runTests: the memory-checked build; its results aren't kept (times and history are the Release build's)
 
+    bool build = false;          // with runTests: build the game first
+    std::string bisect, good, bad; // the test whose breaking change is looked for, between two commits
+    bool health = false;         // reports and crash places by game version
+    std::string shard;           // "2/4": this machine runs the second quarter of the tests
+    std::string notify;          // a webhook that is told when the run fails (else MKQA_NOTIFY)
+    std::string mute, unmute, until, why; // qa/muted.txt
     // Every day at that time, "03:00": the other options say what runs. unschedule: not anymore
     std::string schedule;
     bool unschedule = false;
@@ -46,7 +52,7 @@ struct Cli {
 
     bool take(int& i, int argc, char** argv);
     bool takeOne(int& i, int argc, char** argv);
-    bool wanted() const { return !schedule.empty() || unschedule || check || list || runTests || history || !show.empty() || !issue.empty() || !makeScenario.empty() || !open.empty() || fields || !approve.empty() || !accept.empty() || write.asked(); }
+    bool wanted() const { return !schedule.empty() || unschedule || check || list || runTests || history || !show.empty() || !issue.empty() || !makeScenario.empty() || !open.empty() || fields || health || !bisect.empty() || !mute.empty() || !unmute.empty() || !approve.empty() || !accept.empty() || write.asked(); }
     int run(); // the exit code
 };
 

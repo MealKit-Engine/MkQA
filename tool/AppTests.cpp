@@ -1,6 +1,9 @@
 #include "App.h"
 #include "AppParts.h"
 
+#include "mkqa/Bisect.h"
+#include "mkqa/Build.h"
+
 #include <mkkit/Controls.h>
 #include <mkkit/Jobs.h>
 #include <mkkit/List.h>
@@ -151,6 +154,8 @@ void App::refreshTests() {
     m_perfTests = readPerfTests(m_project, &m_testProblems);
     m_shots = readShots(m_project, &m_testProblems);
     m_settings = readQaSettings(m_project); // the suites
+    m_muted = readMuted(m_project);
+    m_today = nowText();
 }
 
 void App::refreshHistory() {
@@ -192,7 +197,71 @@ std::string App::testExe() {
     return exe;
 }
 
+const Muted* App::muted(const std::string& test) const { return mutedTest(m_muted, test, m_today); }
+
+void App::startBuild(std::vector<TestItem> then) {
+    if (m_job.running() || m_runner.left() > 0) {
+        setStatus(tr("Wait for the tests, build or search that is running"), true);
+        return;
+    }
+    std::string error;
+    const std::vector<std::string> args = buildArgs(m_project, buildRoot(m_project), m_memoryCheck ? "Sanitize" : "Release", error);
+    if (args.empty()) {
+        setStatus(trf("Cannot build: %s", error.c_str()), true);
+        return;
+    }
+    m_afterBuild = std::move(then);
+    m_jobProject = m_project.directory;
+    m_job.start({.label = tr("Building the game"), .args = args, .stop = mkkit::StopMode::Kill, .timeoutSeconds = 0, .key = "build", .after = {}, .quiet = false, .readProgress = {}});
+}
+
+void App::startBisect(const std::string& test) {
+    if (m_job.running()) {
+        setStatus(tr("Wait for the build or search that is running"), true);
+        return;
+    }
+    const char* base = SDL_GetBasePath();
+#if defined(_WIN32)
+    const char* program = "MkQA.exe";
+#else
+    const char* program = "MkQA";
+#endif
+    m_bisectTest = test, m_bisectOutput.clear();
+    m_jobProject = m_project.directory;
+    m_job.start({.label = trf("Looking for the change that broke %s", test.c_str()), .args = {mkcontract::joinPath(base ? base : "", program), "--project", m_project.directory, "--bisect", test},
+                 .stop = mkkit::StopMode::Ask, .timeoutSeconds = 0, .key = "bisect", .after = {}, .quiet = false, .readProgress = {}});
+}
+
+void App::pollJob() {
+    if (!m_job.takeFinished()) return;
+    const std::vector<TestItem> then = std::exchange(m_afterBuild, {});
+    if (m_jobProject != m_project.directory) return;
+    const bool ok = m_job.exitCode() == 0 && !m_job.stopped();
+    if (m_job.key() == "bisect") {
+        m_bisectOutput = m_job.output();
+        if (m_job.stopped()) return;
+        const size_t at = m_bisectOutput.rfind("BROKE ");
+        if (ok && at != std::string::npos) setStatus(trf("Found the change that broke %s", m_bisectTest.c_str()), false);
+        else setStatus(trf("Couldn't find the change that broke %s (see the test's Change tab)", m_bisectTest.c_str()), true);
+        m_testSelected = m_bisectTest, m_testsPage = true;
+        return;
+    }
+    m_sinceBuildCheck = 1e9;
+    if (!ok) {
+        if (!m_job.stopped()) setStatus(trf("The build failed:\n%s", lastLines(m_job.output(), 8).c_str()), true);
+        return;
+    }
+    m_changedSource.clear();
+    if (then.empty()) setStatus(tr("Built the game"), false);
+    else runBuilt(then);
+}
+
 void App::run(const std::vector<TestItem>& items) {
+    if (m_buildFirst && !items.empty()) startBuild(items);
+    else runBuilt(items);
+}
+
+void App::runBuilt(const std::vector<TestItem>& items) {
     if (testExe().empty()) return;
     RunSettings settings{static_cast<unsigned>(m_retries), static_cast<unsigned>(std::max(1, m_repeat)), m_soakMinutes * 60.0, 0};
     settings.memoryCheck = m_memoryCheck;
@@ -368,6 +437,8 @@ void App::drawRunSettings() {
     if (ImGui::InputInt("##repeat", &m_repeat)) m_repeat = std::clamp(m_repeat, 1, 100000);
     form::label(tr("Soak (min)"), tr("Runs every test again and again for this many minutes"));
     if (ImGui::InputInt("##soak", &m_soakMinutes)) m_soakMinutes = std::clamp(m_soakMinutes, 0, 24 * 60);
+    form::label(tr("Build first"), tr("Builds the game before every run, so the tests never run an old one"));
+    ImGui::Checkbox("##buildfirst", &m_buildFirst);
     form::label(tr("Memory check"), tr("Runs tests and random input with the build that stops on memory errors (build.ps1 -Config Sanitize). Slower; the results aren't kept in the build history"));
     ImGui::Checkbox("##memory", &m_memoryCheck);
     ImGui::EndPopup();
@@ -404,6 +475,11 @@ void App::drawTests() {
         ImGui::PushStyleColor(ImGuiCol_Text, mkkit::warning());
         ImGui::TextWrapped("%s", trf("The build is older than the code (%s changed): the tests run the old game. Build it again.", file.c_str()).c_str());
         ImGui::PopStyleColor();
+    }
+    if (!m_changedSource.empty() || (m_project.valid && !m_items.empty() && headlessExe(m_project).empty())) {
+        ImGui::BeginDisabled(m_job.running() || m_runner.left() > 0);
+        if (mkkit::actionButton(kIconPlay, tr("Build the Game"), {.iconFont = iconFont, .tooltip = tr("Runs the engine's build script for this project")})) startBuild({});
+        ImGui::EndDisabled();
     }
 
     for (const std::string& p : m_testProblems) {
@@ -790,6 +866,13 @@ void App::drawTestDetail() {
         const std::string file = selected ? item.file : r.file;
         if (iconButton(kIconFolderOpen, tr("Show File"), tr("Opens the folder that holds the file"))) SDL_OpenURL(("file:///" + folderOf(file)).c_str());
     }
+    drawMute(r);
+    if (selected && r.state == TestState::Failed && item.kind != TestKind::Performance && buildRoot(m_project) == m_project.directory) {
+        ImGui::BeginDisabled(m_job.running());
+        if (mkkit::actionButton(kIconHistory, tr("Find the Change"), {.iconFont = iconFont, .tooltip = tr("Builds earlier commits in a copy of the repository and runs this test on them, to name the commit that broke it. Takes a few builds")}))
+            startBisect(item.id);
+        ImGui::EndDisabled();
+    }
     ImGui::PushStyleColor(ImGuiCol_Text, r.state == TestState::Failed ? mkkit::danger() : mkkit::warning());
     for (const std::string& line : r.failures) ImGui::TextWrapped("%s", line.c_str());
     ImGui::PopStyleColor();
@@ -804,6 +887,10 @@ void App::drawTestDetail() {
         std::string text;
         mkcontract::readFile(item.file, text);
         outputBox("##file", text);
+        ImGui::EndTabItem();
+    }
+    if (!m_bisectOutput.empty() && m_bisectTest == m_testSelected && ImGui::BeginTabItem(tr("Change"), nullptr, ImGuiTabItemFlags_None)) {
+        outputBox("##change", m_bisectOutput);
         ImGui::EndTabItem();
     }
     if (!r.output.empty() && ImGui::BeginTabItem(tr("Output"))) {
@@ -926,12 +1013,14 @@ void App::drawHistoryPanel() {
         return;
     }
     if (m_builds.empty()) {
+        drawHealth();
         mkkit::emptyState(tr("No results yet. Every run is kept with the build it ran in."));
         ImGui::End();
         return;
     }
     if (mkkit::actionButton(kIconSave, tr("Export Build History..."), {.iconFont = iconFont, .tooltip = tr("One HTML page: what changed in the last build, and every test over the builds")})) exportHistory();
     ImGui::BeginChild("##history");
+    drawHealth();
     std::vector<const TestChange*> changes;
     for (const auto& [id, c] : m_changes)
         if ((c.kind != TestChange::Kind::Same || c.slower()) && (c.kind != TestChange::Kind::New || m_builds.size() > 1)) changes.push_back(&c);
@@ -973,6 +1062,80 @@ void App::drawHistoryPanel() {
     }
     ImGui::EndChild();
     ImGui::End();
+}
+
+void App::drawHealth() {
+    std::string key = m_project.directory + "|" + m_listKey;
+    size_t loaded = 0;
+    for (const Report& r : m_reports) loaded += r.loaded;
+    key += "|" + std::to_string(loaded);
+    if (key != m_healthKey) m_healthKey = key, m_health = versionHealth(m_reports);
+    if (m_health.empty()) return;
+    form::section(tr("Reports by game version"));
+    for (const VersionHealth& v : m_health) {
+        ImGui::PushID(v.version.c_str());
+        const std::string name = v.version.empty() ? std::string(tr("No version")) : v.version;
+        std::string detail = trf("%u crash(es) in %u place(s), %u bug report(s), %u desync(s)", static_cast<unsigned>(v.crashes), static_cast<unsigned>(v.places),
+                                 static_cast<unsigned>(v.bugs), static_cast<unsigned>(v.desyncs));
+        if (v.matches) detail += ", " + trf("%u replay(s)", static_cast<unsigned>(v.matches));
+        const std::string state = v.added.empty() ? std::string() : trf("%u new", static_cast<unsigned>(v.added.size()));
+        ImGui::TextUnformatted(name.c_str());
+        ImGui::SameLine();
+        ImGui::TextDisabled("%s", detail.c_str());
+        if (!state.empty()) {
+            ImGui::SameLine();
+            ImGui::TextColored(mkkit::danger(), "%s", state.c_str());
+        }
+        // The places no older version crashed in: a click shows the report
+        for (const size_t i : v.added) {
+            if (i >= m_reports.size()) break;
+            ImGui::PushID(static_cast<int>(i));
+            ImGui::Indent();
+            if (ImGui::Selectable(m_reports[i].crashSite.c_str(), !m_testsPage && m_selected == static_cast<int>(i))) {
+                m_testsPage = false;
+                m_shell.dock.show("Detail");
+                select(static_cast<int>(i));
+            }
+            ImGui::Unindent();
+            ImGui::PopID();
+        }
+        ImGui::PopID();
+    }
+}
+
+void App::drawMute(const TestResult& result) {
+    const Muted* quiet = muted(m_testSelected);
+    if (quiet) {
+        ImGui::PushStyleColor(ImGuiCol_Text, mkkit::warning());
+        ImGui::TextWrapped("%s", (quiet->until.empty() ? std::string(tr("Muted: a failure doesn't fail the run")) : trf("Muted until %s: a failure doesn't fail the run", quiet->until.c_str()))
+                                     .append(quiet->why.empty() ? std::string() : " (" + quiet->why + ")")
+                                     .c_str());
+        ImGui::PopStyleColor();
+        if (ImGui::SmallButton(tr("Unmute"))) {
+            std::string error;
+            if (!unmuteTest(m_project, m_testSelected, error)) setStatus(error, true);
+            m_muted = readMuted(m_project);
+        }
+        return;
+    }
+    if (result.state != TestState::Failed && result.state != TestState::Flaky) return;
+    if (ImGui::SmallButton(tr("Mute..."))) ImGui::OpenPopup("##mute");
+    ImGui::SetItemTooltip("%s", tr("A known failure that shouldn't fail the run while somebody works on it. Written to qa/muted.txt for the whole team"));
+    if (!ImGui::BeginPopup("##mute")) return;
+    ImGui::Dummy(ImVec2(360.0f * form::dpi(), 0.0f));
+    form::label(tr("Why"), tr("Such as the issue's number"));
+    ImGui::InputText("##why", m_muteWhy, sizeof(m_muteWhy));
+    form::label(tr("Days"), tr("It counts again after that. 0: muted until somebody takes it back"));
+    if (ImGui::InputInt("##days", &m_muteDays)) m_muteDays = std::clamp(m_muteDays, 0, 3650);
+    if (mkkit::actionButton(kIconAccept, tr("Mute"), {.iconFont = iconFont})) {
+        const std::string until = m_muteDays ? dateAfter(nowText(), static_cast<unsigned>(m_muteDays)) : std::string();
+        std::string error;
+        if (!muteTest(m_project, {m_testSelected, until, m_muteWhy}, error)) setStatus(error, true);
+        m_muted = readMuted(m_project);
+        m_muteWhy[0] = 0;
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
 }
 
 } // namespace mkqa::tool
