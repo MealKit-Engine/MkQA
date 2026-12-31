@@ -122,7 +122,7 @@ void App::drawFrames(const std::string& run) {
     std::error_code ec;
     const auto time = std::filesystem::last_write_time(mkcontract::pathOf(path), ec);
     if (ec) return;
-    const std::string key = path + "|" + std::to_string(time.time_since_epoch().count());
+    const std::string key = path + "|" + std::to_string(static_cast<long long>(time.time_since_epoch().count())) /* 128 bits with libc++ */;
     if (key != m_framesKey) {
         std::string text;
         mkcontract::readFile(path, text);
