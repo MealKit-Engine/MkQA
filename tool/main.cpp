@@ -69,6 +69,7 @@ int main(int argc, char** argv) {
     };
     hooks.frame = [&](double dt) { app.frame(dt); };
     hooks.done = [&] { return app.wantsQuit(); };
+    hooks.still = [] { return true; }; // recordings and pictures move by drawing something else
     hooks.title = [&] { return app.title(); };
     hooks.stop = [&] { app.shutdown(); };
     // The layout folder keeps the name from before the MkQA rename
