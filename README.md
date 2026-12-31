@@ -153,12 +153,15 @@ MkQA --run-tests [...]               exit code 1 on a failure
      --random N [--seed N] [--players N] [--ticks N] [--scene <file>]
      --performance  --pictures                             these too: they need a screen (xvfb-run on a Linux server).
                                                            --tag performance or --test "picture start" runs only those
+     --memory-check                                        with the build that stops on memory errors (below)
      --mp-test [--clients 1,3] [--lag 0,80] [--jitter 0,20] [--loss 0,2] [--ticks N]
      --junit <file.xml>  --html <file>  --results <folder>  --no-results
 MkQA --approve <name>,... | all      Approve Picture, for the pictures the last run drew
 MkQA --accept-performance <name>,... Accept as Usual
 MkQA --history [--results <folder>] [--html <file>]        the builds so far, and what broke in the last one
 ```
+
+**Memory check** (`--memory-check`, or the box in the Tests page's run settings): scenarios and random input run with the headless game of `build.ps1 -Config Sanitize` (`build/<os>/Sanitize`), built with AddressSanitizer (and UndefinedBehaviorSanitizer on Linux and macOS). A bad memory access fails the test, with the checker's line first among the failures. Runs take longer, and their results are not kept in the build history.
 
 A nightly run is a scheduled job of your CI (or the Task Scheduler, cron) with one line; keep the results folder between runs (a share, a cache or a branch):
 

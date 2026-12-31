@@ -147,6 +147,7 @@ private:
     void writeHistory(std::string path);
     bool hasResults() const;
     bool needBuild(const std::string& exe); // exe "" → status message, true
+    std::string testExe();
     void setStatus(const std::string& text, bool error);
 
     Project m_project;
@@ -220,6 +221,8 @@ private:
     std::vector<TestResult> m_finished; // of the runs since the runner was last idle: kept together when it is again
     std::vector<std::string> m_updating; // scenarios whose checks are being rewritten: that says nothing about the build
     int m_jobs = 0, m_retries = 0, m_repeat = 1, m_soakMinutes = 0;
+    bool m_memoryCheck = false;      // scenarios and random input with the memory-checked build
+    bool m_checkedResults = false;   // the runs going on used it: their results aren't kept
     int m_randomRuns = 10, m_randomPlayers = 1, m_randomTicks = 1800, m_randomSeed = 1;
     std::string m_randomScene;
     std::string m_mpClients = "3", m_mpLag = "0", m_mpJitter = "0", m_mpLoss = "0";

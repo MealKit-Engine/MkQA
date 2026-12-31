@@ -212,6 +212,16 @@ bool pictureTask(const Project& project, const TestItem& item, const RunSettings
 }
 
 bool itemTask(const Project& project, const TestItem& item, const std::vector<BuildRecord>& builds, const RunSettings& s, RunTask& out, std::string& error) {
+    if (s.memoryCheck) {
+        out = {};
+        out.id = item.id, out.file = item.file;
+        if (item.kind != TestKind::Scenario) return error = "performance and picture tests don't run with memory checks", false;
+        const std::string headless = memoryExe(project);
+        if (headless.empty()) return error = "the game isn't built with memory checks (build.ps1 -Config Sanitize)", false;
+        if (!scenarioTask(project, headless, item, s, out, error)) return false;
+        if (!s.timeoutSeconds) out.timeoutSeconds = kScenarioTimeout * 4; // checked code is several times slower
+        return true;
+    }
     if (item.kind == TestKind::Performance) return perfTask(project, item, builds, s, out, error);
     if (item.kind == TestKind::Picture) return pictureTask(project, item, s, out, error);
     const std::string headless = headlessExe(project);
@@ -384,6 +394,7 @@ TestResult runTask(const RunTask& task, const std::function<bool()>& stopRequest
             ScenarioResult s = scenarioResult(done.output, done.exitCode, seconds, limit);
             passed = s.state == ScenarioResult::State::Passed;
             checks = s.checks, failed = s.failed, failures = std::move(s.failures);
+            if (const std::string report = passed ? std::string() : memoryReport(done.output); !report.empty()) failures.insert(failures.begin(), report);
         }
         if (run == 0) firstHashes = hashes;
         else if (const long long tick = firstDifference(firstHashes, hashes); tick >= 0) {

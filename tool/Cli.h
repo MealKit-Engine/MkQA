@@ -36,6 +36,7 @@ struct Cli {
     int jobs = -1, retry = -1; // -1: as the project's settings say
     double soak = 0.0;
     bool failOnFlaky = false, noResults = false;
+    bool memoryCheck = false; // with runTests: the memory-checked build; its results aren't kept (times and history are the Release build's)
 
     bool take(int& i, int argc, char** argv);
     bool wanted() const { return check || list || runTests || history || !show.empty() || !issue.empty() || !makeScenario.empty() || !open.empty() || fields || !approve.empty() || !accept.empty() || write.asked(); }

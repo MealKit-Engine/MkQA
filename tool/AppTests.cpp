@@ -178,10 +178,22 @@ void App::startTasks(std::vector<RunTask> tasks) {
     pollRuns();
 }
 
+// The build that runs scenarios and random input; "" (with a status line) when it isn't built
+std::string App::testExe() {
+    if (!m_memoryCheck) {
+        const std::string exe = headlessExe(m_project);
+        return needBuild(exe) ? std::string() : exe;
+    }
+    const std::string exe = memoryExe(m_project);
+    if (exe.empty()) setStatus(tr("Build the game with memory checks first: build.ps1 -Config Sanitize"), true);
+    else memoryCheckEnvironment(), m_checkedResults = true;
+    return exe;
+}
+
 void App::run(const std::vector<TestItem>& items) {
-    const std::string headless = headlessExe(m_project);
-    if (needBuild(headless)) return;
-    const RunSettings settings{static_cast<unsigned>(m_retries), static_cast<unsigned>(std::max(1, m_repeat)), m_soakMinutes * 60.0, 0};
+    if (testExe().empty()) return;
+    RunSettings settings{static_cast<unsigned>(m_retries), static_cast<unsigned>(std::max(1, m_repeat)), m_soakMinutes * 60.0, 0};
+    settings.memoryCheck = m_memoryCheck;
     std::vector<RunTask> tasks;
     for (const TestItem& item : items) {
         std::string error;
@@ -213,8 +225,8 @@ void App::updateExpected(const std::string& file) {
 }
 
 void App::runRandom() {
-    const std::string headless = headlessExe(m_project);
-    if (needBuild(headless)) return;
+    const std::string headless = testExe();
+    if (headless.empty()) return;
     std::vector<RunTask> tasks;
     for (int i = 0; i < m_randomRuns; ++i) {
         const RandomInput input{static_cast<uint64_t>(m_randomSeed + i), static_cast<uint32_t>(m_randomPlayers), static_cast<uint32_t>(m_randomTicks), m_randomScene};
@@ -224,6 +236,7 @@ void App::runRandom() {
             setStatus(trf("Cannot make random input: %s", error.c_str()), true);
             break;
         }
+        if (m_memoryCheck) task.timeoutSeconds = kScenarioTimeout * 4;
         tasks.push_back(std::move(task));
     }
     m_randomSeed += m_randomRuns; // the next ones are new
@@ -261,6 +274,7 @@ void App::pollRuns() {
     for (const TestResult& r : finished)
         if (build.empty()) build = r.build;
     if (!m_remember || !m_project.valid) return; // a --frames run keeps nothing
+    if (std::exchange(m_checkedResults, false)) return;
     if (build.empty()) build = askBuild(headlessExe(m_project)); // only mp_test ran: its games write to files
     if (!keepResults(resultsFolder(m_project, m_settings), buildOf(build, headlessExe(m_project)), finished, m_settings.results.empty() ? kKeptBuilds : 0, error))
         setStatus(trf("Cannot keep the results: %s", error.c_str()), true);
@@ -352,6 +366,8 @@ void App::drawRunSettings() {
     if (ImGui::InputInt("##repeat", &m_repeat)) m_repeat = std::clamp(m_repeat, 1, 100000);
     form::label(tr("Soak (min)"), tr("Runs every test again and again for this many minutes"));
     if (ImGui::InputInt("##soak", &m_soakMinutes)) m_soakMinutes = std::clamp(m_soakMinutes, 0, 24 * 60);
+    form::label(tr("Memory check"), tr("Runs tests and random input with the build that stops on memory errors (build.ps1 -Config Sanitize). Slower; the results aren't kept in the build history"));
+    ImGui::Checkbox("##memory", &m_memoryCheck);
     ImGui::EndPopup();
 }
 

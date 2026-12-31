@@ -116,11 +116,12 @@ int runTests(const Cli& cli) {
     Project project;
     if (!openProject(cli.project, project)) return 1;
     const QaSettings settings = readQaSettings(project);
-    const std::string headless = headlessExe(project);
+    const std::string headless = cli.memoryCheck ? memoryExe(project) : headlessExe(project);
     if (headless.empty()) {
-        std::printf("Build the game first: no %s_headless in %s/build/<os>/Release/bin\n", project.name.c_str(), buildRoot(project).c_str());
+        std::printf("Build the game first: no %s_headless in %s/build/<os>/%s/bin\n", project.name.c_str(), buildRoot(project).c_str(), cli.memoryCheck ? "Sanitize" : "Release");
         return 1;
     }
+    if (cli.memoryCheck) memoryCheckEnvironment();
     std::vector<std::string> tags = cli.tags;
     if (!cli.suite.empty()) {
         const auto it = std::find_if(settings.suites.begin(), settings.suites.end(), [&](const QaSettings::Suite& s) { return s.name == cli.suite; });
@@ -138,6 +139,7 @@ int runTests(const Cli& cli) {
     RunSettings run;
     run.retries = cli.retry >= 0 ? static_cast<unsigned>(cli.retry) : settings.retries;
     run.repeat = cli.repeat, run.soakSeconds = cli.soak, run.timeoutSeconds = cli.timeout;
+    run.memoryCheck = cli.memoryCheck;
     std::vector<RunTask> tasks;
     std::map<std::string, TestResult> done; // by id
     std::vector<std::string> order;
@@ -155,7 +157,7 @@ int runTests(const Cli& cli) {
         const auto is = [&](const std::string& s) { return s.rfind(kind, 0) == 0; };
         return std::any_of(tags.begin(), tags.end(), is) || std::any_of(cli.names.begin(), cli.names.end(), is);
     };
-    const bool performance = cli.performance || asked("performance"), pictures = cli.pictures || asked("picture");
+    const bool performance = !cli.memoryCheck && (cli.performance || asked("performance")), pictures = !cli.memoryCheck && (cli.pictures || asked("picture"));
     std::vector<std::string> problems;
     if (performance) readPerfTests(project, &problems);
     if (pictures) readShots(project, &problems);
@@ -173,9 +175,11 @@ int runTests(const Cli& cli) {
         RandomInput input{cli.seed + i, cli.players, cli.ticks ? cli.ticks : 1800, cli.scene};
         if (!named(randomName(input))) continue;
         const bool ok = randomTask(project, headless, input, run, task, error);
+        if (ok && run.memoryCheck && !run.timeoutSeconds) task.timeoutSeconds = kScenarioTimeout * 4;
         add(ok, task, error);
     }
-    if (cli.mpTest)
+    if (cli.mpTest && cli.memoryCheck) std::printf("warning: --mp-test doesn't run with memory checks\n");
+    else if (cli.mpTest)
         for (const MpCase& c : mpMatrix(cli.ticks, cli.clients, cli.lag, cli.jitter, cli.loss))
             if (named(mpCaseName(c))) add(true, mpTask(project, c, run), {});
     if (order.empty()) {
@@ -248,19 +252,20 @@ int runTests(const Cli& cli) {
 
     int code = failed || (flaky && cli.failOnFlaky) ? 1 : 0;
     if (!cli.junit.empty() && !writePage(cli.junit, junitXml(gameName(project), cases))) code = 1;
-    if (cli.noResults && cli.html.empty()) return code;
+    const bool noResults = cli.noResults || cli.memoryCheck;
+    if (noResults && cli.html.empty()) return code;
     std::string build;
     for (const TestResult& r : results)
         if (build.empty()) build = r.build;
     if (build.empty()) build = askBuild(headless); // only mp_test ran: its games write to files
     const BuildRecord mine = buildOf(build, headless);
     const bool ownFolder = !cli.results.empty() || !settings.results.empty();
-    if (!cli.noResults && !keepResults(folder, mine, results, ownFolder ? 0 : kKeptBuilds, error)) {
+    if (!noResults && !keepResults(folder, mine, results, ownFolder ? 0 : kKeptBuilds, error)) {
         std::printf("Cannot keep the results: %s\n", error.c_str());
         code = 1;
     }
     const std::vector<BuildRecord> builds = readResults(folder);
-    for (size_t i = 0; i < builds.size() && !cli.noResults; ++i)
+    for (size_t i = 0; i < builds.size() && !noResults; ++i)
         if (builds[i].id == mine.id && builds[i].commit == mine.commit && builds[i].version == mine.version && builds[i].system == mine.system && builds.size() > 1) {
             std::printf("\nbuild %s:\n", builds[i].label().c_str());
             printChanges(builds, i);
@@ -537,7 +542,7 @@ bool Cli::take(int& i, int argc, char** argv) {
     const auto flag = [&](const char* name, bool& out) { return a == name ? (out = true) : false; };
     if (flag("--list", list) || flag("--run-tests", runTests) || flag("--history", history) || flag("--mp-test", mpTest) || flag("--fail-on-flaky", failOnFlaky) ||
         flag("--no-results", noResults) || flag("--fields", fields) || flag("--performance", performance) || flag("--pictures", pictures) ||
-        flag("--check", check) || (a == "--check-all" && (check = checkAll = true)) || write.take(i, argc, argv))
+        flag("--check", check) || flag("--memory-check", memoryCheck) || (a == "--check-all" && (check = checkAll = true)) || write.take(i, argc, argv))
         return true;
     if (i + 1 >= argc) return false;
     const std::string v = argv[i + 1];

@@ -70,6 +70,7 @@ struct RunSettings {
     unsigned retries = 0, repeat = 1;
     double soakSeconds = 0.0;
     unsigned timeoutSeconds = 0; // 0: the usual ones
+    bool memoryCheck = false;     // scenarios and random input with the memory-checked build (memoryExe); the other kinds don't run
 };
 // error: the item can't run (its recording is missing). It still makes a task's result, a failure
 bool scenarioTask(const Project& project, const std::string& headless, const TestItem& item, const RunSettings& settings, RunTask& out, std::string& error);
