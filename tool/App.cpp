@@ -271,6 +271,7 @@ bool App::useProject(const std::string& directory) {
     m_job.stop();
     m_afterBuild.clear();
     m_bisectTest.clear(), m_bisectOutput.clear();
+    m_coverageRead = false;
     m_project = p;
     m_scenes.project = p.directory, m_scenes.extensions = {".scene"}, m_scenes.iconFont = iconFont;
     mkcontract::readProject(p.directory, m_info);

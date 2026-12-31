@@ -28,6 +28,7 @@ struct BisectRequest {
     Project project;
     std::string test;       // TestItem::id
     std::string good, bad;  // commits; bad "" is HEAD, good "" is looked for further and further back
+    bool engine = false;    // search the engine's commits instead of the game's (good and bad are commits of the engine repository)
     bool remembered = false; // good comes from the history, not from a person: when it doesn't pass after all, an older one is looked for
 };
 struct BisectResult {

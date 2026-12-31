@@ -3,6 +3,7 @@
 
 #include "mkqa/Bisect.h"
 #include "mkqa/Build.h"
+#include "mkqa/Coverage.h"
 
 #include <mkkit/Controls.h>
 #include <mkkit/Jobs.h>
@@ -215,7 +216,7 @@ void App::startBuild(std::vector<TestItem> then) {
     m_job.start({.label = tr("Building the game"), .args = args, .stop = mkkit::StopMode::Kill, .timeoutSeconds = 0, .key = "build", .after = {}, .quiet = false, .readProgress = {}});
 }
 
-void App::startBisect(const std::string& test) {
+void App::startBisect(const std::string& test, bool engine) {
     if (m_job.running()) {
         setStatus(tr("Wait for the build or search that is running"), true);
         return;
@@ -228,8 +229,27 @@ void App::startBisect(const std::string& test) {
 #endif
     m_bisectTest = test, m_bisectOutput.clear();
     m_jobProject = m_project.directory;
-    m_job.start({.label = trf("Looking for the change that broke %s", test.c_str()), .args = {mkcontract::joinPath(base ? base : "", program), "--project", m_project.directory, "--bisect", test},
+    std::vector<std::string> args = {mkcontract::joinPath(base ? base : "", program), "--project", m_project.directory, "--bisect", test};
+    if (engine) args.push_back("--engine");
+    m_job.start({.label = trf("Looking for the change that broke %s", test.c_str()), .args = args,
                  .stop = mkkit::StopMode::Ask, .timeoutSeconds = 0, .key = "bisect", .after = {}, .quiet = false, .readProgress = {}});
+}
+
+void App::startCoverageRun() {
+    if (m_job.running() || m_runner.left() > 0) {
+        setStatus(tr("Wait for the tests, build or search that is running"), true);
+        return;
+    }
+    const char* base = SDL_GetBasePath();
+#if defined(_WIN32)
+    const char* program = "MkQA.exe";
+#else
+    const char* program = "MkQA";
+#endif
+    m_jobProject = m_project.directory;
+    m_coverageOutput.clear();
+    m_job.start({.label = tr("Measuring code coverage"), .args = {mkcontract::joinPath(base ? base : "", program), "--project", m_project.directory, "--run-tests", "--coverage", "--build"},
+                 .stop = mkkit::StopMode::Ask, .timeoutSeconds = 0, .key = "coverage", .after = {}, .quiet = false, .readProgress = {}});
 }
 
 void App::pollJob() {
@@ -237,6 +257,16 @@ void App::pollJob() {
     const std::vector<TestItem> then = std::exchange(m_afterBuild, {});
     if (m_jobProject != m_project.directory) return;
     const bool ok = m_job.exitCode() == 0 && !m_job.stopped();
+    if (m_job.key() == "coverage") {
+        m_coverageOutput = m_job.output();
+        m_coverageRead = false;
+        if (m_job.stopped()) return;
+        Coverage now;
+        const size_t why = m_coverageOutput.rfind("no coverage: ");
+        if (why == std::string::npos && readCoverage(m_project, now)) setStatus(trf("The tests ran %d%% of the game's code", static_cast<int>(now.percent())), false);
+        else setStatus(trf("Couldn't measure the coverage:\n%s", lastLines(m_coverageOutput, 4).c_str()), true);
+        return;
+    }
     if (m_job.key() == "bisect") {
         m_bisectOutput = m_job.output();
         if (m_job.stopped()) return;
@@ -870,7 +900,13 @@ void App::drawTestDetail() {
     if (selected && r.state == TestState::Failed && item.kind != TestKind::Performance && buildRoot(m_project) == m_project.directory) {
         ImGui::BeginDisabled(m_job.running());
         if (mkkit::actionButton(kIconHistory, tr("Find the Change"), {.iconFont = iconFont, .tooltip = tr("Builds earlier commits in a copy of the repository and runs this test on them, to name the commit that broke it. Takes a few builds")}))
-            startBisect(item.id);
+            startBisect(item.id, false);
+        const std::string engine = buildEngine(m_project);
+        if (!engine.empty() && mkcontract::pathExists(mkcontract::joinPath(engine, ".git"))) {
+            ImGui::SameLine();
+            if (mkkit::actionButton(kIconHistory, tr("Search the Engine"), {.iconFont = iconFont, .tooltip = tr("The same search through the engine's commits, with the game as it is now. For a test that broke after an engine update")}))
+                startBisect(item.id, true);
+        }
         ImGui::EndDisabled();
     }
     ImGui::PushStyleColor(ImGuiCol_Text, r.state == TestState::Failed ? mkkit::danger() : mkkit::warning());
@@ -1014,6 +1050,7 @@ void App::drawHistoryPanel() {
     }
     if (m_builds.empty()) {
         drawHealth();
+        drawCoverage();
         mkkit::emptyState(tr("No results yet. Every run is kept with the build it ran in."));
         ImGui::End();
         return;
@@ -1021,6 +1058,7 @@ void App::drawHistoryPanel() {
     if (mkkit::actionButton(kIconSave, tr("Export Build History..."), {.iconFont = iconFont, .tooltip = tr("One HTML page: what changed in the last build, and every test over the builds")})) exportHistory();
     ImGui::BeginChild("##history");
     drawHealth();
+    drawCoverage();
     std::vector<const TestChange*> changes;
     for (const auto& [id, c] : m_changes)
         if ((c.kind != TestChange::Kind::Same || c.slower()) && (c.kind != TestChange::Kind::New || m_builds.size() > 1)) changes.push_back(&c);
@@ -1101,6 +1139,33 @@ void App::drawHealth() {
         }
         ImGui::PopID();
     }
+}
+
+// Which lines of the game ran in the last coverage run, the least covered files first
+void App::drawCoverage() {
+#if defined(_WIN32)
+    return; // the Coverage build is clang on Linux and macOS
+#else
+    if (!m_coverageRead) {
+        m_coverageRead = true;
+        m_coverage = {};
+        readCoverage(m_project, m_coverage);
+    }
+    form::section(tr("Code coverage"));
+    ImGui::BeginDisabled(m_job.running());
+    if (mkkit::actionButton(kIconPlay, tr("Measure Coverage"), {.iconFont = iconFont, .tooltip = tr("Builds the game with line counters and runs the scenarios. The first build takes as long as a full one")})) startCoverageRun();
+    ImGui::EndDisabled();
+    if (m_coverage.files.empty()) return;
+    ImGui::SameLine();
+    if (mkkit::actionButton(kIconLaunch, tr("Open Report"), {.iconFont = iconFont, .tooltip = tr("Every file with the lines that ran and the ones that didn't")}))
+        SDL_OpenURL(("file:///" + mkcontract::joinPath(mkcontract::joinPath(coverageFolder(m_project), "html"), "index.html")).c_str());
+    ImGui::TextDisabled("%s", trf("%d%% of the game's lines ran (%u of %u)", static_cast<int>(m_coverage.percent()), m_coverage.hit, m_coverage.lines).c_str());
+    for (const FileCoverage& f : m_coverage.files) {
+        ImGui::Text("%3d%%", static_cast<int>(f.percent()));
+        ImGui::SameLine();
+        ImGui::TextUnformatted(f.file.c_str());
+    }
+#endif
 }
 
 void App::drawMute(const TestResult& result) {

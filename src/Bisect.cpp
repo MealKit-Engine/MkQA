@@ -75,6 +75,23 @@ struct Git {
     }
 };
 
+// The project as it is on disk, without what is built from it: what an older engine is given to build. Keeps the build tree of the copy
+bool copyProject(const fs::path& from, const fs::path& to) {
+    std::error_code ec;
+    fs::create_directories(to, ec);
+    for (const auto& entry : fs::directory_iterator(to, ec))
+        if (entry.path().filename() != "build") fs::remove_all(entry.path(), ec);
+    ec.clear();
+    for (fs::directory_iterator it(from, ec), end; !ec && it != end; it.increment(ec)) {
+        const fs::path name = it->path().filename();
+        if (name == "build" || name == "export" || name == ".git") continue;
+        std::error_code failed;
+        fs::copy(it->path(), to / name, fs::copy_options::recursive, failed);
+        if (failed) return false;
+    }
+    return !ec;
+}
+
 // tests/ as it is now over the old commit's
 bool copyTests(const fs::path& from, const fs::path& to) {
     std::error_code ec;
@@ -101,9 +118,13 @@ BisectResult findBreakingChange(const BisectRequest& request, const std::functio
     if (!there) return fail("no test named " + request.test);
     if (item.kind == TestKind::Performance) return fail("a performance test is compared with earlier numbers, which this search can't do");
 
-    const Git own{project.directory};
+    // The repository whose commits are searched: the game's, or the engine's
+    const std::string engine = buildEngine(project);
+    if (request.engine && engine.empty()) return fail("the engine isn't there: set the engine line in mealkit.project");
+    const Git own{request.engine ? engine : project.directory};
     std::string top, prefix, good, bad, text;
-    if (!own.run({"rev-parse", "--show-toplevel"}, top) || !own.run({"rev-parse", "--show-prefix"}, prefix)) return fail("the project isn't in a git repository (or git isn't installed)");
+    if (!own.run({"rev-parse", "--show-toplevel"}, top) || !own.run({"rev-parse", "--show-prefix"}, prefix))
+        return fail(request.engine ? "the engine folder isn't a git repository (an installed engine has no history)" : "the project isn't in a git repository (or git isn't installed)");
     const bool given = !request.good.empty() && !request.remembered;
     if (!request.good.empty() && !own.run({"rev-parse", "--verify", request.good + "^{commit}"}, good)) {
         if (given) return fail("no commit " + request.good);
@@ -120,7 +141,7 @@ BisectResult findBreakingChange(const BisectRequest& request, const std::functio
     if (!own.run({"rev-list", "--first-parent", bad}, text)) return fail(text);
     const std::vector<std::string> history = mkcontract::splitLines(text);
 
-    const fs::path tree = mkcontract::pathOf(workFolder(project)) / "bisect";
+    const fs::path tree = mkcontract::pathOf(workFolder(project)) / (request.engine ? "bisect-engine" : "bisect");
     std::error_code ec;
     fs::create_directories(tree.parent_path(), ec);
     own.run({"worktree", "remove", "--force", mkcontract::utf8Of(tree)}, text); // left by a search that was ended
@@ -128,12 +149,18 @@ BisectResult findBreakingChange(const BisectRequest& request, const std::functio
     own.run({"worktree", "prune"}, text);
     if (!own.run({"worktree", "add", "--detach", "--force", mkcontract::utf8Of(tree), bad}, text)) return fail("git worktree: " + text);
     const Git copy{mkcontract::utf8Of(tree)};
-    const fs::path folder = prefix.empty() ? tree : tree / mkcontract::pathOf(prefix);
-
+    // The game that is built at every step: its old commit with today's engine, or today's game (a copy) with the old engine
+    const fs::path game = mkcontract::pathOf(workFolder(project)) / "bisect-game";
+    const fs::path folder = request.engine ? game : prefix.empty() ? tree : tree / mkcontract::pathOf(prefix);
     Project old = project;
     old.directory = mkcontract::utf8Of(folder.lexically_normal());
     while (!old.directory.empty() && (old.directory.back() == '/' || old.directory.back() == '\\')) old.directory.pop_back();
-    old.engine = buildEngine(project); // a relative engine line would point somewhere else from the copy
+    // A relative engine line would point somewhere else from the copy
+    old.engine = request.engine ? mkcontract::utf8Of((prefix.empty() ? tree : tree / mkcontract::pathOf(prefix)).lexically_normal()) : engine;
+    if (request.engine && !copyProject(mkcontract::pathOf(project.directory), game)) {
+        own.run({"worktree", "remove", "--force", mkcontract::utf8Of(tree)}, text);
+        return fail("cannot copy the project to " + old.directory);
+    }
 
     const auto tell = [&](const std::string& commit) {
         std::string shown, output;
@@ -144,12 +171,17 @@ BisectResult findBreakingChange(const BisectRequest& request, const std::functio
             return Verdict::Skip;
         }
         if (mkcontract::pathExists(mkcontract::utf8Of(tree / ".gitmodules"))) copy.run({"submodule", "update", "--init", "--recursive"}, output);
-        const BuildOutcome built = buildGame(project, old.directory, "Release", stopped);
+        // buildEngine takes the copy's engine line first; an engine commit without its build script can't be built
+        if (request.engine && !mkcontract::pathExists(mkcontract::utf8Of(mkcontract::pathOf(old.engine) / "tools" / "build.ps1"))) {
+            log("has no build script: " + shown);
+            return Verdict::Skip;
+        }
+        const BuildOutcome built = buildGame(request.engine ? old : project, old.directory, "Release", stopped);
         if (!built.ok) {
             log("does not build: " + shown + "\n" + lastLines(built.output, 8));
             return Verdict::Skip;
         }
-        if (!copyTests(mkcontract::pathOf(project.directory) / "tests", mkcontract::pathOf(old.directory) / "tests")) {
+        if (!request.engine && !copyTests(mkcontract::pathOf(project.directory) / "tests", mkcontract::pathOf(old.directory) / "tests")) {
             log("cannot copy the tests");
             return Verdict::Skip;
         }
@@ -178,7 +210,7 @@ BisectResult findBreakingChange(const BisectRequest& request, const std::functio
         // Both ends first: an answer between two commits that don't differ in this test would name a commit that did nothing
         const Verdict newest = at(bad);
         if (stopped && stopped()) return fail("stopped");
-        if (newest != Verdict::Bad) return fail(newest == Verdict::Good ? "the test passes at " + wanted + ": what breaks it isn't committed, or isn't in this repository (the engine, the PC)"
+        if (newest != Verdict::Bad) return fail(newest == Verdict::Good ? "the test passes at " + wanted + ": what breaks it isn't committed, or isn't in this repository (" + std::string(request.engine ? "the game, the PC)" : "the engine, the PC)")
                                                                       : "the test can't run at " + wanted);
         if (!good.empty()) {
             const Verdict oldest = at(good);

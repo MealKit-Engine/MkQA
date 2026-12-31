@@ -44,15 +44,16 @@ The game writes these files into its per-game user folder (`%LOCALAPPDATA%\<proj
   - **Multiplayer test**: the engine's `tools/mp_test.ps1` for every combination of clients, lag, jitter and loss.
 - **A test**: its scene, seed, recording, ticks, tags and checks, edited in place with undo; **...** beside a field lists the game's state with its values at that tick, also of a recording. **Update Expected** rewrites the `==` values. **Builds** shows how it went in every build so far.
 - **New Test...** adds a picture or a performance test (below) with a name, a tick, a scene or a camera.
-- **A performance test** plays the game's `--benchmark` match, by default three times, and takes the middle of each value: frame time, the 1% worst frames, tick time, GPU time, memory, load time. It fails over a budget, or when a value is 20% more than usual. Usual is the middle of the last five passing builds on the same PC with the same settings; other PCs are never compared. **Accept as Usual** starts from the last numbers, for a game that does more on purpose. A chart per value shows the builds. These tests run one at a time.
+- **A performance test** plays the game's `--benchmark` match, by default three times, and takes the middle of each value: frame time, the 1% worst frames, tick time, GPU time, memory, load time. It fails over a budget, or when a value is 20% more than usual. Usual is the middle of the last five passing builds on the same PC with the same settings; other PCs are never compared. **Accept as Usual** starts from the last numbers, for a game that does more on purpose. A chart per value shows the builds. The last run is also shown frame by frame, with its **hitches** (frames over twice the usual one and 8 ms over it) counted; `budget hitches 3` fails a run with more. This needs module game 0.2.94. These tests run one at a time.
 - **A picture test** draws a shot and compares it with the approved picture in `tests/golden/`: side by side, with a slider, or only the difference. **Approve Picture** makes the last one the right one, **Approve All New Pictures** (Tests menu) every one that differs. The game draws its own shots with `--fixed-fps` (engine 0.9.75), so nothing depends on how fast the PC is; MkRender draws the shots of a scene. On Windows a second MkRender or game build with Vulkan gets its own tests, `picture <name> [vulkan]`.
 - **An old save test** keeps saves from earlier versions of the game loading. Put the `.save` files of a version in `tests/saves/<name>/` (they are in the `saves` folder of the game's user folder; other files beside them, such as settings, are copied too). The game runs for two seconds on a copy and fails when it never loads a file, reports a problem with one (an unknown field, or a save from a newer version) or ends with an error. It needs module game 0.2.90 or newer.
 - **A screen check** has MkUI lay out every screen of the game, in each resolution and language, and again with stand-in texts a third longer. It fails on a text that is cut or runs over the edge of the screen. No screen or GPU is needed. A text that is meant to be like that gets a line in `art/ui/checks.txt`.
 - **A daily run** needs no one there: `--schedule 03:00` hands the run to the Task Scheduler (Windows) or cron, with the options given beside it. The results go to the build history as usual, and a report of the last one to `build/mkqa/scheduled.html`. It does not build the game first. On Linux, tests that need a screen don't run from cron.
 - **Checklists**: what people check by hand, with who found what in which build.
 - **Build first** (in the run settings) builds the game with the engine's build script before every run; **Build the Game** appears when the build is older than the code or there is none.
-- **Find the Change**: on a failing test, MkQA builds earlier commits in a copy of the repository (`git worktree` under `build/mkqa/bisect`; your files aren't touched), runs the test as it is now on each, and names the commit that broke it. It starts at the last commit the test passed in, and without one it goes 1, 2, 4, 8 ... commits back. A commit that doesn't build is stepped over. It needs a game with its own build (not a sample inside the engine) in a git repository; a change in the engine itself isn't found.
+- **Find the Change**: on a failing test, MkQA builds earlier commits in a copy of the repository (`git worktree` under `build/mkqa/bisect`; your files aren't touched), runs the test as it is now on each, and names the commit that broke it. It starts at the last commit the test passed in, and without one it goes 1, 2, 4, 8 ... commits back. A commit that doesn't build is stepped over. It needs a game with its own build (not a sample inside the engine) in a git repository; **Search the Engine** (`--engine`) goes through the engine's commits instead, with the game as it is now; it covers the engine's kernel and build files, while modules copied into the game are part of the game's own history. It needs the engine as a git checkout.
 - **Mute...**: a known failure that doesn't fail the run while somebody works on it, for 14 days unless said otherwise. It still runs and shows what it found.
+- **Code coverage** (Build History, **Measure Coverage**, or `--run-tests --coverage --build`): which lines of the game's own code the scenarios and random input ran, per file, the least covered first, and a page with every line marked. Linux and macOS, with LLVM's `llvm-cov` and `llvm-profdata` and clang's profile runtime (Ubuntu: `llvm` and `libclang-rt-18-dev`).
 - **Reports by game version** (Build History): crashes, the places they happen, the places no older version had, bug reports and desyncs.
 - **Build History**: what broke, was fixed or got slower in the last build, and every test over the builds. **Export Build History...** writes it as one HTML page.
 
@@ -103,7 +104,7 @@ bot_falls | 2027-01-31 | issue 12
 @format qa-performance 1
 run arena scene scenes/arena.scene seconds 10
 run menu_heavy seconds 5 size 1920x1080 quality 2 runs 5
-# for every run, or for one: frame, p99, worst, tick, gpu (ms), memory, gpumemory (MB), load (ms), allocations
+# for every run, or for one: frame, p99, worst, tick, gpu (ms), memory, gpumemory (MB), load (ms), allocations, hitches
 budget frame 16.6
 budget arena memory 800
 # how much more than usual fails, in percent (20; 0: only the budgets)
@@ -165,6 +166,7 @@ MkQA --check --project <folder>      every file of the project: what is wrong wh
 MkQA --run-tests [...]               exit code 1 on a failure
      --test a,b  --tag smoke,-slow  --suite quick          which ones (--test: a part of the name)
      --build                                               builds the game first; a failed build fails the run
+     --coverage                                            which lines of the game ran (Linux, macOS)
      --shard 2/4                                           the second quarter of the tests, for four machines
      --notify <webhook address>                            tells a Slack, Discord or Teams channel about failures (or set MKQA_NOTIFY)
      --jobs N  --retry N  --fail-on-flaky  --repeat N  --soak 10m  --timeout <seconds>   (600 s for a scenario)
@@ -176,7 +178,7 @@ MkQA --schedule 03:00 --project <folder> [options above]   runs that every day w
      --memory-check                                        with the build that stops on memory errors (below)
      --mp-test [--clients 1,3] [--lag 0,80] [--jitter 0,20] [--loss 0,2] [--ticks N]
      --junit <file.xml>  --html <file>  --results <folder>  --no-results
-MkQA --bisect <test> [--good <commit>] [--bad <commit>]   the commit that broke it
+MkQA --bisect <test> [--good <commit>] [--bad <commit>] [--engine]   the commit that broke it
 MkQA --health                        reports and crash places by game version
 MkQA --mute <test> [--until <date> | always] [--why <text>]     MkQA --unmute <test>
 MkQA --approve <name>,... | all      Approve Picture, for the pictures the last run drew
