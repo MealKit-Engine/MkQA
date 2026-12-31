@@ -108,6 +108,7 @@ const char* testKindLabel(TestKind kind) {
     case TestKind::Performance: return tr("Performance test");
     case TestKind::Picture: return tr("Picture test");
     case TestKind::Save: return tr("Old save test");
+    case TestKind::Screens: return tr("Screen check");
     }
     return "?";
 }
@@ -785,13 +786,13 @@ void App::drawTestDetail() {
     for (const std::string& line : r.failures) ImGui::TextWrapped("%s", line.c_str());
     ImGui::PopStyleColor();
     if (!ImGui::BeginTabBar("##testtabs")) return;
-    if (selected && item.kind != TestKind::Save && ImGui::BeginTabItem(item.kind == TestKind::Picture ? tr("Picture") : item.kind == TestKind::Performance ? tr("Numbers") : tr("Test"))) {
+    if (selected && item.kind != TestKind::Save && item.kind != TestKind::Screens && ImGui::BeginTabItem(item.kind == TestKind::Picture ? tr("Picture") : item.kind == TestKind::Performance ? tr("Numbers") : tr("Test"))) {
         if (item.kind == TestKind::Picture) drawPicture(item);
         else if (item.kind == TestKind::Performance) drawPerformance(item);
         else drawChecks(item);
         ImGui::EndTabItem();
     }
-    if (selected && ImGui::BeginTabItem(tr("File"))) {
+    if (selected && item.kind != TestKind::Screens && ImGui::BeginTabItem(tr("File"))) {
         std::string text;
         mkcontract::readFile(item.file, text);
         outputBox("##file", text);

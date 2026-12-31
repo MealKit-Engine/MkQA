@@ -259,6 +259,7 @@ version = 버전
 Performance test = 성능 테스트
 Picture test = 그림 테스트
 Old save test = 옛 저장 테스트
+Screen check = 화면 검사
 Pick a test. Double-click runs it. = 테스트를 고르세요. 더블클릭하면 실행해요.
 No tests yet. Save a scenario from a report ([Save as Scenario]) or from editor play, or add a picture or performance test above. = 아직 테스트가 없어요. 리포트([시나리오로 저장])나 에디터 플레이에서 시나리오를 저장하거나, 위에서 그림 테스트나 성능 테스트를 추가하세요.
 Cannot read %s = 읽을 수 없어요: %s

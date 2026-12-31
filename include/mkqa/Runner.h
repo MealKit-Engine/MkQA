@@ -68,6 +68,7 @@ struct RunTask {
     // An old-save test: the names of the files the game has to load ("progress.save"), from a copy of the case
     std::vector<std::string> saves;
     std::string saveCase, saveCopy; // tests/saves/<case>, and the copy the game reads and writes
+    bool screens = false; // MkUI --layout-check
 };
 struct RunSettings {
     unsigned retries = 0, repeat = 1;
@@ -82,7 +83,10 @@ bool pictureTask(const Project& project, const TestItem& item, const RunSettings
 bool saveTask(const Project& project, const TestItem& item, const RunSettings& settings, RunTask& out, std::string& error);
 // "" when the game loaded every file of the case without problems, going by what it printed
 std::string saveProblem(const std::vector<std::string>& files, const std::string& output, int exitCode);
-// Any of the four kinds. builds: the results so far (History.h)
+bool screenTask(const Project& project, const TestItem& item, const RunSettings& settings, RunTask& out, std::string& error);
+// What MkUI --layout-check printed: screens checked and failed, and "<file>: <node>: <problem>" lines. false: it didn't end its work
+bool parseScreenCheck(const std::string& output, uint32_t& screens, uint32_t& failed, std::vector<std::string>& problems);
+// Any of the five kinds. builds: the results so far (History.h)
 bool itemTask(const Project& project, const TestItem& item, const std::vector<BuildRecord>& builds, const RunSettings& settings, RunTask& out, std::string& error);
 RunTask mpTask(const Project& project, const MpCase& c, const RunSettings& settings);
 std::vector<double> numberList(const std::string& text); // "0, 80 120"

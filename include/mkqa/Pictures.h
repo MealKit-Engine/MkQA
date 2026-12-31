@@ -64,6 +64,8 @@ std::string diffPicture(const Project& project, const std::string& id);       //
 bool approvePicture(const Project& project, const std::string& id, const std::string& name, std::string& error);
 
 // MkRender: installed, in a toolPath folder, or built in MEALKIT_TOOLS or beside the engine. "" when there is none
+// Another program of the suite: built beside the engine or in MEALKIT_TOOLS, else installed. "" when there is none
+std::string suiteTool(const Project& project, const std::string& name, const std::string& backend = {});
 std::string sceneRenderer(const Project& project, const std::string& backend = {}); // "vulkan": of its Vulkan build (Windows)
 
 } // namespace mkqa
