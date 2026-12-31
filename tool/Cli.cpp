@@ -159,6 +159,7 @@ int runTests(const Cli& cli) {
     };
     const bool performance = !cli.memoryCheck && (cli.performance || asked("performance")), pictures = !cli.memoryCheck && (cli.pictures || asked("picture"));
     const bool saves = !cli.memoryCheck && (cli.saves || asked("save"));
+    const bool screens = !cli.memoryCheck && (cli.screens || asked("screens"));
     std::vector<std::string> problems;
     if (performance) readPerfTests(project, &problems);
     if (pictures) readShots(project, &problems);
@@ -168,7 +169,7 @@ int runTests(const Cli& cli) {
     RunTask task;
     std::string error;
     for (const TestItem& item : projectTests(project)) {
-        if ((item.kind == TestKind::Performance && !performance) || (item.kind == TestKind::Picture && !pictures) || (item.kind == TestKind::Save && !saves) || !tagsMatch(item.tags, tags) || !named(item.id)) continue;
+        if ((item.kind == TestKind::Performance && !performance) || (item.kind == TestKind::Picture && !pictures) || (item.kind == TestKind::Save && !saves) || (item.kind == TestKind::Screens && !screens) || !tagsMatch(item.tags, tags) || !named(item.id)) continue;
         const bool ok = itemTask(project, item, before, run, task, error);
         add(ok, task, error);
     }
@@ -542,7 +543,7 @@ bool Cli::take(int& i, int argc, char** argv) {
     const std::string a = argv[i];
     const auto flag = [&](const char* name, bool& out) { return a == name ? (out = true) : false; };
     if (flag("--list", list) || flag("--run-tests", runTests) || flag("--history", history) || flag("--mp-test", mpTest) || flag("--fail-on-flaky", failOnFlaky) ||
-        flag("--no-results", noResults) || flag("--fields", fields) || flag("--performance", performance) || flag("--pictures", pictures) || flag("--saves", saves) ||
+        flag("--no-results", noResults) || flag("--fields", fields) || flag("--performance", performance) || flag("--pictures", pictures) || flag("--saves", saves) || flag("--screens", screens) ||
         flag("--check", check) || flag("--memory-check", memoryCheck) || (a == "--check-all" && (check = checkAll = true)) || write.take(i, argc, argv))
         return true;
     if (i + 1 >= argc) return false;

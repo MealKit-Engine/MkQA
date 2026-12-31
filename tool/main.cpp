@@ -16,6 +16,7 @@
 //        which:   [--test <part of a name>,...] [--tag smoke,-slow] [--suite <name in qa/settings.txt>]
 //        also:    [--performance] the runs of qa/performance.txt   [--pictures] the shots of tests/golden/shots.txt
 //                 [--saves] the old saves of tests/saves/<case>/ still load: these three need a screen
+//                 [--screens] every screen laid out by MkUI: texts that don't fit, in each language and with longer stand-ins
 //                 [--mp-test [--clients 1,3] [--lag 0,80] [--jitter 0,20] [--loss 0,2] [--ticks N]]   every combination
 //                 [--random <runs> [--seed N] [--players N] [--ticks N] [--scene <file>]]
 //        how:     [--jobs N] [--retry N] [--fail-on-flaky] [--repeat N] [--soak 10m] [--timeout <seconds>]

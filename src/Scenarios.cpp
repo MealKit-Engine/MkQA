@@ -296,6 +296,15 @@ std::vector<TestItem> projectTests(const Project& project) {
         const std::string name = mkcontract::utf8Of(mkcontract::pathOf(folder).filename());
         out.push_back({files.front(), "save " + name, {}, {"save"}, TestKind::Save, name, {}});
     }
+    // The screens in every language the game has, and with longer stand-in texts for the ones it will get
+    std::vector<std::string> screens;
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(mkcontract::pathOf(project.directory) / "assets" / "ui", ec))
+        if (entry.is_regular_file(ec) && entry.path().extension() == ".ui") screens.push_back(mkcontract::utf8Of(entry.path()));
+    if (!screens.empty()) {
+        std::sort(screens.begin(), screens.end());
+        out.push_back({screens.front(), "screens", {}, {"screens"}, TestKind::Screens, {}, {}});
+        out.push_back({screens.front(), "screens longer text", {}, {"screens"}, TestKind::Screens, "pseudo", {}});
+    }
     return out;
 }
 

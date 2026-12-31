@@ -64,8 +64,9 @@ private:
     std::string m_end = "\n";
 };
 
-// One thing to run: a scenario, or one variant of it; a run of qa/performance.txt (Performance.h); a shot of tests/golden/shots.txt (Pictures.h); a folder of old saves under tests/saves
-enum class TestKind { Scenario, Performance, Picture, Save };
+// One thing to run: a scenario, or one variant of it; a run of qa/performance.txt (Performance.h); a shot of tests/golden/shots.txt (Pictures.h); a folder of old saves under tests/saves;
+// the game's screens, laid out by MkUI
+enum class TestKind { Scenario, Performance, Picture, Save, Screens };
 struct TestItem {
     std::string file; // the scenario of the project, or the file that names the run or the shot
     std::string id;   // "bot_falls", "bot_falls [seed 2]", "performance arena", "picture menu": the name in results
@@ -76,7 +77,7 @@ struct TestItem {
     std::string backend; // of a picture: "" the usual one, "vulkan" the same shot with a second build
 };
 std::vector<TestItem> testItems(const std::vector<std::string>& scenarios);
-std::vector<TestItem> projectTests(const Project& project); // all four kinds
+std::vector<TestItem> projectTests(const Project& project); // all five kinds
 // tests/saves/<case>/*.save: saves kept from earlier versions of the game, which the game must still load. The files of one case, by name
 std::vector<std::string> saveFiles(const std::string& caseFolder);
 inline constexpr size_t kMaxVariants = 256; // of one scenario; more are left out

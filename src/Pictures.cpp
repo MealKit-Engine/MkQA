@@ -282,7 +282,9 @@ bool approvePicture(const Project& project, const std::string& id, const std::st
     return true;
 }
 
-std::string sceneRenderer(const Project& project, const std::string& backend) {
+std::string sceneRenderer(const Project& project, const std::string& backend) { return suiteTool(project, "MkRender", backend); }
+
+std::string suiteTool(const Project& project, const std::string& name, const std::string& backend) {
     // A checkout that was built says more about the engine at hand than an installed one
     std::vector<fs::path> places;
 #if defined(_WIN32)
@@ -294,16 +296,18 @@ std::string sceneRenderer(const Project& project, const std::string& backend) {
 #endif
     for (const std::string& engine : {buildRoot(project), project.engine})
         if (!engine.empty()) places.push_back(mkcontract::pathOf(engine) / "tools"), places.push_back(mkcontract::pathOf(engine).parent_path());
-    const std::string exe = std::string("MkRender") + kExe;
+    const std::string exe = name + kExe;
+    std::string installed = name;
+    for (char& c : installed) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     const std::string tree = backend.empty() ? std::string(kSystem) : kSystem + ("-" + backend);
     for (const fs::path& p : places)
-        for (const fs::path& file : {p / "MkRender" / "build" / tree / "bin" / exe, backend.empty() ? p / "mkrender" / exe : fs::path()}) {
+        for (const fs::path& file : {p / name / "build" / tree / "bin" / exe, backend.empty() ? p / installed / exe : fs::path()}) {
             std::error_code ec;
             if (fs::is_regular_file(file, ec)) return mkcontract::utf8Of(file);
         }
     if (!backend.empty()) return {};
     for (const mkcontract::ToolManifest& tool : mkcontract::findTools(mkcontract::toolSearchRoots()))
-        if (tool.name == "MkRender") return tool.exe;
+        if (tool.name == name) return tool.exe;
     return {};
 }
 

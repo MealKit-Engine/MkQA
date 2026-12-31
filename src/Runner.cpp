@@ -260,11 +260,51 @@ std::string saveProblem(const std::vector<std::string>& files, const std::string
     return {};
 }
 
+bool screenTask(const Project& project, const TestItem& item, const RunSettings& s, RunTask& out, std::string& error) {
+    out = {};
+    out.id = item.id, out.file = item.file;
+    const std::string editor = suiteTool(project, "MkUI");
+    if (editor.empty()) return error = "screens are checked by MkUI, which isn't installed (get it in MkManager, or name its folder in MEALKIT_TOOLS)", false;
+    out.screens = true;
+    out.args = {editor, "--layout-check", "--project", project.directory};
+    if (!item.name.empty()) out.args.insert(out.args.end(), {"--game-lang", item.name});
+    out.retries = s.retries;
+    out.timeoutSeconds = s.timeoutSeconds ? s.timeoutSeconds : kScenarioTimeout;
+    return true;
+}
+
+bool parseScreenCheck(const std::string& output, uint32_t& screens, uint32_t& failed, std::vector<std::string>& problems) {
+    screens = failed = 0;
+    problems.clear();
+    std::string file; // of the failing screen whose lines follow
+    bool done = false;
+    // Not splitLines: it trims, and the indent says which lines belong to a screen
+    for (size_t at = 0; at < output.size();) {
+        size_t end = output.find('\n', at);
+        if (end == std::string::npos) end = output.size();
+        std::string line = output.substr(at, end - at);
+        at = end + 1;
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.rfind("  ", 0) == 0) {
+            if (!file.empty() && line.rfind("  note: ", 0) != 0) problems.push_back(file + ": " + line.substr(2));
+            continue;
+        }
+        file.clear();
+        if (line.rfind("LAYOUT ok ", 0) == 0) ++screens;
+        else if (line.rfind("LAYOUT FAIL ", 0) == 0) {
+            ++screens, ++failed;
+            file = line.substr(12, line.rfind(':') == std::string::npos ? std::string::npos : line.rfind(':') - 12);
+        }
+        if (line.rfind("LAYOUT PASS: ", 0) == 0 || line.rfind("LAYOUT FAIL: ", 0) == 0) done = true;
+    }
+    return done;
+}
+
 bool itemTask(const Project& project, const TestItem& item, const std::vector<BuildRecord>& builds, const RunSettings& s, RunTask& out, std::string& error) {
     if (s.memoryCheck) {
         out = {};
         out.id = item.id, out.file = item.file;
-        if (item.kind != TestKind::Scenario) return error = "performance, picture and save tests don't run with memory checks", false;
+        if (item.kind != TestKind::Scenario) return error = "performance, picture, save and screen tests don't run with memory checks", false;
         const std::string headless = memoryExe(project);
         if (headless.empty()) return error = "the game isn't built with memory checks (build.ps1 -Config Sanitize)", false;
         if (!scenarioTask(project, headless, item, s, out, error)) return false;
@@ -274,6 +314,7 @@ bool itemTask(const Project& project, const TestItem& item, const std::vector<Bu
     if (item.kind == TestKind::Performance) return perfTask(project, item, builds, s, out, error);
     if (item.kind == TestKind::Picture) return pictureTask(project, item, s, out, error);
     if (item.kind == TestKind::Save) return saveTask(project, item, s, out, error);
+    if (item.kind == TestKind::Screens) return screenTask(project, item, s, out, error);
     const std::string headless = headlessExe(project);
     if (!headless.empty()) return scenarioTask(project, headless, item, s, out, error);
     out = {};
@@ -447,6 +488,12 @@ TestResult runTask(const RunTask& task, const std::function<bool()>& stopRequest
             if (!passed) failures.push_back(problem);
             std::error_code ec;
             fs::remove_all(mkcontract::pathOf(task.saveCopy), ec);
+        } else if (task.screens) {
+            const bool finished = parseScreenCheck(done.output, checks, failed, failures);
+            if (limit) failures = {timeoutMessage(limit)};
+            else if (!finished) failures = {programProblem(done.output, done.exitCode, "MkUI didn't finish the check")};
+            passed = !limit && finished && done.exitCode == 0 && failures.empty();
+            if (!passed && failures.empty()) failures = {programProblem(done.output, done.exitCode, "the screen check failed")};
         } else if (task.multiplayer) {
             const MpTestResult m = mpTestResult(done.output, done.exitCode, seconds, limit);
             passed = m.passed;

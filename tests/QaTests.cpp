@@ -1150,6 +1150,22 @@ void testSaves(const fs::path& root) {
     CHECK(!saveProblem(files, loaded, 1).empty());
 }
 
+// The screen check: which screens MkUI checked, and what doesn't fit
+void testScreens(const fs::path& root) {
+    const fs::path dir = root / "screens_project";
+    fs::create_directories(dir / "assets" / "ui");
+    std::ofstream(dir / "assets" / "ui" / "menu.ui") << "x\n";
+    Project project;
+    project.directory = dir.string();
+    const std::vector<TestItem> items = projectTests(project);
+    CHECK(items.size() == 2 && items[0].id == "screens" && items[1].name == "pseudo");
+    uint32_t screens = 0, failed = 0;
+    std::vector<std::string> problems;
+    CHECK(parseScreenCheck("LAYOUT ok ui/hud.ui: 4 view(s)\n  note: a: contrast\nLAYOUT FAIL ui/menu.ui: 4 view(s)\r\n  title: the text is cut [de 1280x720]\nLAYOUT FAIL: 2 screen(s), 1 failed\n", screens, failed, problems));
+    CHECK(screens == 2 && failed == 1 && problems.size() == 1 && problems[0] == "ui/menu.ui: title: the text is cut [de 1280x720]");
+    CHECK(!parseScreenCheck("LAYOUT ok ui/hud.ui: 4 view(s)\n", screens, failed, problems));
+}
+
 int main() {
     testMemoryCheck();
     std::error_code ec;
@@ -1170,6 +1186,7 @@ int main() {
     testPerformance(root);
     testPictures(root);
     testSaves(root);
+    testScreens(root);
     testJunit();
     testProject(root);
     testProjectCheck(root);
