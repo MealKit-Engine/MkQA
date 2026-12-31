@@ -108,7 +108,17 @@ ProjectCheck checkProject(const Project& project, const std::vector<std::string>
         if (!c.why.empty()) out.notes.push_back(c.why);
         if (c.args.empty()) continue;
         bool done = false;
-        for (const mkcontract::CheckedFile& f : mkcontract::parseChecked(results[i].output, &done)) add(files, f);
+        std::set<std::string> seen;
+        for (const mkcontract::CheckedFile& f : mkcontract::parseChecked(results[i].output, &done)) {
+            add(files, f);
+            seen.insert(f.file);
+        }
+        std::string missed; // kinds this version of the tool can't check yet
+        size_t missedCount = 0;
+        for (const mkcontract::CheckedFile& f : formats)
+            if (const mkcontract::Format* format = mkcontract::formatOf(f.file); done && format && c.name == format->tool && !seen.count(f.file) && missedCount++ < 5)
+                missed += (missed.empty() ? "" : ", ") + f.file;
+        if (missedCount) out.notes.push_back(c.name + " doesn't check the lines of " + std::to_string(missedCount) + " file(s): " + missed + (missedCount > 5 ? ", ..." : ""));
         for (const std::string& line : mkcontract::splitLines(results[i].output))
             if (line.rfind("note: ", 0) == 0) out.notes.push_back(c.name + ": " + line.substr(6)); // splitLines trims
         if (done) continue;
