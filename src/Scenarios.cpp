@@ -268,6 +268,15 @@ std::vector<TestItem> testItems(const std::vector<std::string>& scenarios) {
     return out;
 }
 
+std::vector<std::string> saveFiles(const std::string& caseFolder) {
+    std::vector<std::string> out;
+    std::error_code ec;
+    for (const auto& entry : std::filesystem::directory_iterator(mkcontract::pathOf(caseFolder), ec))
+        if (entry.is_regular_file(ec) && entry.path().extension() == ".save") out.push_back(mkcontract::utf8Of(entry.path()));
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
 std::vector<TestItem> projectTests(const Project& project) {
     std::vector<TestItem> out = testItems(listScenarios(project));
     for (const PerfTest& t : readPerfTests(project)) out.push_back({perfFile(project), "performance " + t.name, {}, {"performance"}, TestKind::Performance, t.name, {}});
@@ -276,6 +285,17 @@ std::vector<TestItem> projectTests(const Project& project) {
     for (const Shot& s : readShots(project))
         for (const char* backend : {"", "vulkan"})
             if (!*backend || (s.game ? game : scenes)) out.push_back({shotsFile(project), "picture " + s.name + (*backend ? " [vulkan]" : ""), {}, {"picture"}, TestKind::Picture, s.name, backend});
+    std::vector<std::string> cases;
+    std::error_code ec;
+    for (const auto& entry : std::filesystem::directory_iterator(mkcontract::pathOf(project.directory) / "tests" / "saves", ec))
+        if (entry.is_directory(ec)) cases.push_back(mkcontract::utf8Of(entry.path()));
+    std::sort(cases.begin(), cases.end());
+    for (const std::string& folder : cases) {
+        const std::vector<std::string> files = saveFiles(folder);
+        if (files.empty()) continue;
+        const std::string name = mkcontract::utf8Of(mkcontract::pathOf(folder).filename());
+        out.push_back({files.front(), "save " + name, {}, {"save"}, TestKind::Save, name, {}});
+    }
     return out;
 }
 

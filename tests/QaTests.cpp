@@ -1131,6 +1131,25 @@ void testMemoryCheck() {
     CHECK(!itemTask(Project{}, scenario, {}, settings, task, error) && error.find("Sanitize") != std::string::npos);
 }
 
+// Old saves: the folders are found, and the game's output is judged
+void testSaves(const fs::path& root) {
+    const fs::path dir = root / "saves_project";
+    fs::create_directories(dir / "tests" / "saves" / "v1");
+    fs::create_directories(dir / "tests" / "saves" / "empty");
+    std::ofstream(dir / "tests" / "saves" / "v1" / "progress.save") << "# MealKit save (P)\nversion 1\n";
+    Project project;
+    project.directory = dir.string();
+    const std::vector<TestItem> items = projectTests(project);
+    CHECK(items.size() == 1 && items[0].kind == TestKind::Save && items[0].id == "save v1");
+    const std::vector<std::string> files = {"progress.save"};
+    const std::string loaded = "[info] Save loaded: /tmp/x/saves/progress.save (version 1)\n";
+    CHECK(saveProblem(files, loaded, 0).empty());
+    CHECK(saveProblem(files, "[info] started\n", 0).find("never loaded progress.save") != std::string::npos);
+    CHECK(saveProblem(files, "[warn] Save problem: /tmp/x/saves/progress.save: unknown field 'coins'\n" + loaded, 0).find("unknown field") != std::string::npos);
+    CHECK(saveProblem(files, "Unknown option: --user-folder\n", 2).find("newer one") != std::string::npos);
+    CHECK(!saveProblem(files, loaded, 1).empty());
+}
+
 int main() {
     testMemoryCheck();
     std::error_code ec;
@@ -1150,6 +1169,7 @@ int main() {
     testDesync(root);
     testPerformance(root);
     testPictures(root);
+    testSaves(root);
     testJunit();
     testProject(root);
     testProjectCheck(root);

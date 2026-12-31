@@ -107,6 +107,7 @@ const char* testKindLabel(TestKind kind) {
     case TestKind::Scenario: return tr("Scenario");
     case TestKind::Performance: return tr("Performance test");
     case TestKind::Picture: return tr("Picture test");
+    case TestKind::Save: return tr("Old save test");
     }
     return "?";
 }
@@ -762,7 +763,7 @@ void App::drawTestDetail() {
             ImGui::BeginDisabled(perfSeries(m_builds, item.id).empty());
             if (mkkit::actionButton(kIconAccept, tr("Accept as Usual"), {.iconFont = iconFont, .tooltip = tr("The next builds are compared with the numbers of the last run (when the game does more on purpose)")})) acceptNumbers(item);
             ImGui::EndDisabled();
-        } else if (iconButton(kIconAccept, tr("Update Expected"), tr("Rewrites the == values in the file with the current results (when the rules changed on purpose)"))) updateExpected(item.file);
+        } else if (item.kind == TestKind::Scenario && iconButton(kIconAccept, tr("Update Expected"), tr("Rewrites the == values in the file with the current results (when the rules changed on purpose)"))) updateExpected(item.file);
         ImGui::EndDisabled();
         ImGui::SameLine();
         if (item.kind == TestKind::Scenario) {
@@ -784,7 +785,7 @@ void App::drawTestDetail() {
     for (const std::string& line : r.failures) ImGui::TextWrapped("%s", line.c_str());
     ImGui::PopStyleColor();
     if (!ImGui::BeginTabBar("##testtabs")) return;
-    if (selected && ImGui::BeginTabItem(item.kind == TestKind::Picture ? tr("Picture") : item.kind == TestKind::Performance ? tr("Numbers") : tr("Test"))) {
+    if (selected && item.kind != TestKind::Save && ImGui::BeginTabItem(item.kind == TestKind::Picture ? tr("Picture") : item.kind == TestKind::Performance ? tr("Numbers") : tr("Test"))) {
         if (item.kind == TestKind::Picture) drawPicture(item);
         else if (item.kind == TestKind::Performance) drawPerformance(item);
         else drawChecks(item);

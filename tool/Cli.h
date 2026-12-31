@@ -19,7 +19,7 @@ struct Cli {
     bool check = false, checkAll = false; // every file of the project; checkAll: also print the good ones
     std::vector<std::string> toolPaths;   // with check: folders with tools, before the installed ones
     bool list = false, runTests = false, history = false;
-    bool performance = false, pictures = false; // with runTests: these too
+    bool performance = false, pictures = false, saves = false; // with runTests: these too
     std::vector<std::string> approve, accept;    // names of picture and performance tests, or "all"
     // Which tests
     std::vector<std::string> names, tags;

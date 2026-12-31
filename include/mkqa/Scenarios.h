@@ -64,8 +64,8 @@ private:
     std::string m_end = "\n";
 };
 
-// One thing to run: a scenario, or one variant of it; a run of qa/performance.txt (Performance.h); a shot of tests/golden/shots.txt (Pictures.h)
-enum class TestKind { Scenario, Performance, Picture };
+// One thing to run: a scenario, or one variant of it; a run of qa/performance.txt (Performance.h); a shot of tests/golden/shots.txt (Pictures.h); a folder of old saves under tests/saves
+enum class TestKind { Scenario, Performance, Picture, Save };
 struct TestItem {
     std::string file; // the scenario of the project, or the file that names the run or the shot
     std::string id;   // "bot_falls", "bot_falls [seed 2]", "performance arena", "picture menu": the name in results
@@ -76,7 +76,9 @@ struct TestItem {
     std::string backend; // of a picture: "" the usual one, "vulkan" the same shot with a second build
 };
 std::vector<TestItem> testItems(const std::vector<std::string>& scenarios);
-std::vector<TestItem> projectTests(const Project& project); // all three kinds
+std::vector<TestItem> projectTests(const Project& project); // all four kinds
+// tests/saves/<case>/*.save: saves kept from earlier versions of the game, which the game must still load. The files of one case, by name
+std::vector<std::string> saveFiles(const std::string& caseFolder);
 inline constexpr size_t kMaxVariants = 256; // of one scenario; more are left out
 
 // Tags as they are asked for: "smoke" or "net" is enough, "-slow" keeps out. None: everything
