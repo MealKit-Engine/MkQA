@@ -6,6 +6,7 @@
 #include "mkqa/Tests.h"
 
 #include <mkcontract/Files.h>
+#include <mkcontract/Write.h>
 #include <mkcontract/Text.h>
 
 #include <algorithm>
@@ -298,6 +299,7 @@ std::string pathFrom(const std::string& folder, const std::string& file) {
 }
 
 std::vector<mkcontract::Finding> writeFindings(const Project& project, const std::string& file, const std::string& text) {
+    if (!mkcontract::validUtf8(text)) return {{true, 0, "it isn't UTF-8 text"}}; // its names go into paths, which Windows can't make of other bytes
     std::vector<mkcontract::Finding> out;
     const auto lineOf = [](size_t line) { return static_cast<int>(line) + 1; };
     if (file.find('/') != std::string::npos) out.push_back({true, 0, "only the scenarios directly in tests/ are run, not those in a folder there"});
