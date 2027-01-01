@@ -618,6 +618,7 @@ void App::drawTestsPanel() {
     m_testsVisible = visible;
     if (visible) {
         if (!m_reportsVisible || ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) m_testsPage = true;
+        if (ImGui::IsWindowAppearing() || ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) m_detailNote = DetailNote::None;
         drawTests();
     }
     ImGui::End();
@@ -1173,6 +1174,7 @@ void App::drawChecklistsPanel() {
         ImGui::End();
         return;
     }
+    if (ImGui::IsWindowAppearing()) m_detailNote = DetailNote::Checklists;
     const auto make = [this] {
         if (mkkit::actionButton(kIconAdd, tr("New Checklist..."), {.iconFont = iconFont})) {
             m_newChecklist = tr("Before a release");
@@ -1274,6 +1276,7 @@ void App::drawHistoryPanel() {
         ImGui::End();
         return;
     }
+    if (ImGui::IsWindowAppearing()) m_detailNote = DetailNote::History;
     if (m_builds.empty()) {
         drawHealth();
         drawCoverage();
@@ -1300,6 +1303,7 @@ void App::drawHistoryPanel() {
                             .selected = m_testsPage && m_testSelected == c->id, .tooltip = c->message.empty() ? nullptr : c->message.c_str()})) {
             m_testSelected = c->id;
             m_testsPage = true;
+            m_detailNote = DetailNote::None;
         }
         ImGui::PopID();
     }
@@ -1357,6 +1361,7 @@ void App::drawHealth() {
             ImGui::Indent();
             if (ImGui::Selectable(m_reports[i].crashSite.c_str(), !m_testsPage && m_selected == static_cast<int>(i))) {
                 m_testsPage = false;
+                m_detailNote = DetailNote::None;
                 m_shell.dock.show("Detail");
                 select(static_cast<int>(i));
             }

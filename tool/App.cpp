@@ -491,7 +491,9 @@ void App::drawDetailPanel() {
     bool* open = m_shell.dock.panel("Detail"); // nullptr: closed
     if (!open) return;
     if (ImGui::Begin(panelTitle(kIconInspector, "Detail").c_str(), open)) {
-        if (m_testsPage) drawTestDetail();
+        if (m_detailNote == DetailNote::Checklists) mkkit::emptyState(tr("Answer each item on the left: Works, Broken or Skip. An answer is kept for the build."));
+        else if (m_detailNote == DetailNote::History) mkkit::emptyState(tr("Pick a changed test or a new crash on the left to see it here."));
+        else if (m_testsPage) drawTestDetail();
         else drawDetail();
     }
     ImGui::End();

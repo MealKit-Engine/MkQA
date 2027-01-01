@@ -235,6 +235,8 @@ private:
     bool m_confirmDelete = false;
 
     bool m_testsPage = false;                        // the detail panel shows the picked test, else the picked report
+    enum class DetailNote { None, Checklists, History }; // those tabs have nothing of their own to show there until something is picked
+    DetailNote m_detailNote = DetailNote::None;
     bool m_reportsVisible = true, m_testsVisible = false;
     bool m_selectTests = false;                      // bring the Tests panel forward next frame
     std::vector<TestItem> m_items;                   // the scenarios and their variants

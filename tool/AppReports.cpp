@@ -276,6 +276,7 @@ void App::drawReportsPanel() {
     // The detail panel shows what the visible list has picked; side by side, the one focused last
     m_reportsVisible = visible;
     if (visible && (!m_testsVisible || ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows))) m_testsPage = false;
+    if (visible && (ImGui::IsWindowAppearing() || ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows))) m_detailNote = DetailNote::None;
     if (visible) {
         // Kind filters as chips (mkkit/Form.h), not a row of checkboxes
         form::chip(tr("Bug reports"), &m_showBug);
@@ -403,14 +404,17 @@ void App::drawDetail() {
         return;
     }
     const bool desync = r.entry.kind == Kind::Desync;
-    ImGui::BeginDisabled(!playable(r));
-    if (iconButton(kIconLaunch, tr("Open in Editor"), playable(r) ? desync ? tr("Opens the recording of that match in the editor, at the first tick that differs") : tr("Plays the recording in the editor and pauses where the report was made")
-                                                      : desync ? tr("There is no recording of that match in the list") : tr("This report has no input recording (made outside a match)"))) openInEditor(r);
+    const bool canPlay = playable(r) != nullptr;
+    const char* about = canPlay ? desync ? tr("Opens the recording of that match in the editor, at the first tick that differs") : tr("Plays the recording in the editor and pauses where the report was made")
+                                : desync ? tr("There is no recording of that match in the list") : tr("This report has no input recording (made outside a match)");
+    ImGui::BeginDisabled(!canPlay);
+    if (mkkit::actionButton(kIconLaunch, tr("Open in Editor"), {.primary = true, .iconFont = iconFont})) openInEditor(r);
     ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", about);
     if (!desync) {
         ImGui::SameLine();
         ImGui::BeginDisabled(!r.recording.valid);
-        if (mkkit::actionButton(kIconSave, tr("Save as Scenario"), {.primary = true, .iconFont = iconFont})) saveAsScenario(r);
+        if (mkkit::actionButton(kIconSave, tr("Save as Scenario"), {.iconFont = iconFont})) saveAsScenario(r);
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
             ImGui::SetTooltip("%s", tr("Turns the recording into a scenario test in the project's tests/ folder, with every state value at the report's tick as checks. Keep the checks that show the bug."));
