@@ -449,7 +449,7 @@ TestResult runTask(const RunTask& task, const std::function<bool()>& stopRequest
             break;
         }
         if (task.perf || task.shot) removeFile(task.shot ? task.drawn : task.picture); // an old one would pass for this run's
-        if (task.perf) removeFile(task.picture + ".frames");
+        if (task.perf) removeFile(task.picture + ".frames"), removeFile(task.picture + ".zones");
         if (!task.hashFolder.empty()) {
             std::error_code ec;
             fs::create_directories(mkcontract::pathOf(task.hashFolder), ec);
@@ -476,8 +476,10 @@ TestResult runTask(const RunTask& task, const std::function<bool()>& stopRequest
         if (task.perf) {
             PerfRun one;
             passed = !limit && done.exitCode == 0 && parsePerfRun(done.output, readText(task.picture), one);
-            if (const std::vector<float> frames = passed ? parseFrames(readText(task.picture + ".frames")) : std::vector<float>(); !frames.empty())
+            if (const std::vector<float> frames = passed ? parseFrames(readText(task.picture + ".frames")) : std::vector<float>(); !frames.empty()) {
                 one.values.emplace_back("hitches", static_cast<double>(hitches(frames).size()));
+                addHitchSystems(r.perf.blamed, hitchSystems(frames, blameHitches(frames, parseZones(readText(task.picture + ".zones")))));
+            }
             if (passed) perf.push_back(one.values), r.perf.pc = one.pc;
             else failures.push_back(limit ? timeoutMessage(limit) : programProblem(done.output, done.exitCode, "the game ended without a benchmark"));
         } else if (task.shot) {
@@ -535,6 +537,9 @@ TestResult runTask(const RunTask& task, const std::function<bool()>& stopRequest
         r.perf.values = middleValues(perf);
         r.perfSettings = task.perf->settings();
         r.failures = perfProblems(*task.perf, r.perf.values, task.before ? task.before(r.perf.pc) : std::vector<PerfValues>());
+        if (!r.perf.blamed.empty()) // a budget for hitches that was missed says where to look
+            for (std::string& f : r.failures)
+                if (f.rfind("Hitches ", 0) == 0) f += "; " + hitchText(r.perf.blamed.front());
         r.checks = static_cast<uint32_t>(r.perf.values.size()), r.failed = static_cast<uint32_t>(r.failures.size());
         r.state = r.failures.empty() ? TestState::Passed : TestState::Failed;
         return r;

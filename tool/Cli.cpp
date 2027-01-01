@@ -277,6 +277,7 @@ int runTests(const Cli& cli) {
             std::printf("\n");
             if (quiet) std::printf("     muted %s%s%s\n", quiet->until.empty() ? "for good" : ("until " + quiet->until).c_str(), quiet->why.empty() ? "" : ": ", quiet->why.c_str());
             for (const std::string& line : r.failures) std::printf("     %s\n", line.c_str());
+            for (const HitchSystem& s : r.perf.blamed) std::printf("     hitches: %s\n", hitchText(s).c_str());
             if (!ok && r.id.rfind("random ", 0) == 0) std::printf("     to run it again: %s\n", r.file.c_str());
             std::fflush(stdout);
             cases.push_back(testCase(r));

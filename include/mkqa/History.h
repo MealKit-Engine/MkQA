@@ -7,6 +7,7 @@
 //   first / last <date>
 //   test <state> <seconds> <runs> <failed runs> <date>\t<id>\t<message>     the last result of each test, runs counted together
 //   perf <ok | failed | accepted> <date>\t<id>\t<PC>\t<settings>\t<frame=8.25 p99=9.1 ...>     the numbers of a performance test, per PC
+//        [\t<count ms usual frame at name>|...]                                                             then: where its hitches went
 // The folder is "results" of qa/settings.txt (a share, or in the repository), else qa-results in the game's user folder on this PC.
 #include "mkqa/Runner.h"
 
@@ -28,6 +29,7 @@ struct PerfRecord {
     PerfValues values;
     bool failed = false;
     bool accepted = false; // somebody said that these numbers are right: from here on they are the usual ones
+    std::vector<HitchSystem> blamed; // which parts of the game its hitches went into (PerfRun::blamed)
 };
 struct BuildRecord {
     std::string file;
