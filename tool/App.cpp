@@ -94,7 +94,7 @@ void App::buildCommands(const std::string& userDir) {
     const auto list = [this] { return m_listFocused; };
     using namespace mkkit::keys;
     m_shell.help = {.page = "manual/qa.html", .section = {},
-                    .panels = {{"Reports", "manual/multiplayer.html#reports-as-a-team"}, {"Detail", "manual/multiplayer.html#reports-as-a-team"}},
+                    .panels = {{"Reports", "manual/qa.html#mkqa-reports"}, {"Detail", "manual/qa.html#mkqa-reports"}},
                     .about = "MkQA " MKQA_VERSION};
     m_shell.setup(&tr, userDir, iconFont, {
         {.name = trn("Reports"), .chord = ImGuiMod_Ctrl | ImGuiKey_1, .run = [this] { m_shell.dock.show("Reports"); },
