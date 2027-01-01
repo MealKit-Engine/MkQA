@@ -145,6 +145,7 @@ private:
     void installTool(const std::string& manager, const std::string& name);
     std::string m_installing;
     void drawBuildOffer(); // run asked for, nothing built yet: [Build and Run]
+    bool needsGame(const std::vector<TestItem>& items) const;
     void drawBuildLog();   // what the build script printed, while it runs and after
     std::string buildLogText() const;
     std::string lastBuildLine() const;
