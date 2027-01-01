@@ -40,6 +40,7 @@ struct TestResult {
     unsigned runs = 0, failedRuns = 0;
     PerfRun perf;             // of a performance test: the middle of its runs
     std::string perfSettings; // PerfTest::settings
+    std::string needs;        // a MealKit tool it can't run without, that isn't installed (then: not run, not failed)
     std::string build; // the game's "version X, commit Y, simulation Z, group" from its output, "" when it didn't say
     bool ended() const { return state == TestState::Passed || state == TestState::Flaky || state == TestState::Failed; }
 };
@@ -69,6 +70,7 @@ struct RunTask {
     std::vector<std::string> saves;
     std::string saveCase, saveCopy; // tests/saves/<case>, and the copy the game reads and writes
     bool screens = false; // MkUI --layout-check
+    std::string needs;    // set with the error: the MealKit tool that is missing
 };
 struct RunSettings {
     unsigned retries = 0, repeat = 1;

@@ -4,7 +4,7 @@
 #   cmake -S . -B build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build/linux && ctest --test-dir build/linux   (build/<os>: windows, linux, macos)
 #   cmake --install build --prefix "%LOCALAPPDATA%\MealKit\tools\qa"   (the editor's [Tools] menu finds it there)
 cmake_minimum_required(VERSION 3.25)
-project(mkqa VERSION 0.17.3 LANGUAGES C CXX)
+project(mkqa VERSION 0.18.0 LANGUAGES C CXX)
 
 # Built on its own with clang or GCC: compiles through ccache and links with lld, where they are installed. A host project sets its own.
 # Objects fit any folder this repository is checked out to (a git worktree, another machine), so paths are hashed relative to it and no

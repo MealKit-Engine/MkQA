@@ -276,6 +276,7 @@ void App::drawReportsPanel() {
     // The detail panel shows what the visible list has picked; side by side, the one focused last
     m_reportsVisible = visible;
     if (visible && (!m_testsVisible || ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows))) m_testsPage = false;
+    if (visible && (ImGui::IsWindowAppearing() || ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows))) m_detailNote = DetailNote::None;
     if (visible) {
         // Kind filters as chips (mkkit/Form.h), not a row of checkboxes
         form::chip(tr("Bug reports"), &m_showBug);
@@ -403,14 +404,17 @@ void App::drawDetail() {
         return;
     }
     const bool desync = r.entry.kind == Kind::Desync;
-    ImGui::BeginDisabled(!playable(r));
-    if (iconButton(kIconLaunch, tr("Open in Editor"), playable(r) ? desync ? tr("Opens the recording of that match in the editor, at the first tick that differs") : tr("Plays the recording in the editor and pauses where the report was made")
-                                                      : desync ? tr("There is no recording of that match in the list") : tr("This report has no input recording (made outside a match)"))) openInEditor(r);
+    const bool canPlay = playable(r) != nullptr;
+    const char* about = canPlay ? desync ? tr("Opens the recording of that match in the editor, at the first tick that differs") : tr("Plays the recording in the editor and pauses where the report was made")
+                                : desync ? tr("There is no recording of that match in the list") : tr("This report has no input recording (made outside a match)");
+    ImGui::BeginDisabled(!canPlay);
+    if (mkkit::actionButton(kIconLaunch, tr("Open in Editor"), {.primary = true, .iconFont = iconFont})) openInEditor(r);
     ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", about);
     if (!desync) {
         ImGui::SameLine();
         ImGui::BeginDisabled(!r.recording.valid);
-        if (mkkit::actionButton(kIconSave, tr("Save as Scenario"), {.primary = true, .iconFont = iconFont})) saveAsScenario(r);
+        if (mkkit::actionButton(kIconSave, tr("Save as Scenario"), {.iconFont = iconFont})) saveAsScenario(r);
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
             ImGui::SetTooltip("%s", tr("Turns the recording into a scenario test in the project's tests/ folder, with every state value at the report's tick as checks. Keep the checks that show the bug."));
@@ -828,14 +832,18 @@ void App::openInEditor(const Report& picked, uint32_t tick) {
     if (!recorded) return;
     const Report& report = *recorded;
     if (!tick && picked.entry.kind == Kind::Desync) tick = static_cast<uint32_t>(std::strtoul(picked.value("tick").c_str(), nullptr, 10));
-    const std::string editor = editorExe(m_project.engine);
-    if (editor.empty()) {
-        setStatus(trf("The editor isn't built in %s (build\\<os>\\Editor\\bin)", m_project.engine.c_str()), true);
-        return;
-    }
     std::string file, error;
     if (!editorFile(report, file, error)) {
         setStatus(trf("Cannot open %s: %s", report.entry.name.c_str(), error.c_str()), true);
+        return;
+    }
+    startEditor(file, tick, report.entry.name);
+}
+
+void App::startEditor(const std::string& file, uint32_t tick, const std::string& name) {
+    const std::string editor = editorExe(m_project.engine);
+    if (editor.empty()) {
+        setStatus(trf("The editor isn't built in %s (build it in MkManager)", m_project.engine.c_str()), true);
         return;
     }
     const std::vector<std::string> args = editorReplayArgs(editor, m_project, file, tick);
@@ -848,7 +856,7 @@ void App::openInEditor(const Report& picked, uint32_t tick) {
         return;
     }
     SDL_DestroyProcess(process); // keeps running
-    setStatus(trf("Opened %s in the editor", report.entry.name.c_str()), false);
+    setStatus(trf("Opened %s in the editor", name.c_str()), false);
 }
 
 } // namespace mkqa::tool

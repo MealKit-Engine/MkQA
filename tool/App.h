@@ -23,6 +23,7 @@
 #include <filesystem>
 #include <functional>
 #include <future>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -105,6 +106,10 @@ private:
     void openInEditor(const Report& report, uint32_t tick = 0); // of a desync: the recording of its match
     const Report* playable(const Report& report) const; // the report whose recording that is, nullptr when there is none
     void drawOpenAtTick(const Report& report);
+    void startEditor(const std::string& recording, uint32_t tick, const std::string& name); // plays it there, paused at the tick
+    // A failed scenario, in the editor at the tick of its failing check. A test the bot plays is run once more first, to record it
+    void openTestAtTick(const TestItem& item, uint32_t tick);
+    void takeRecording();
     void drawDesync(const Report& report);
     void openDump(const Report& report);
     void share(const Report& report);
@@ -137,6 +142,12 @@ private:
     void startBuild(std::vector<TestItem> then); // then: the tests to run when it worked
     void startBisect(const std::string& test, bool engine);
     void pollJob();
+    void installTool(const std::string& manager, const std::string& name);
+    std::string m_installing;
+    void drawBuildOffer(); // run asked for, nothing built yet: [Build and Run]
+    void drawBuildLog();   // what the build script printed, while it runs and after
+    std::string buildLogText() const;
+    std::string lastBuildLine() const;
     void drawMute(const TestResult& result);
     const Muted* muted(const std::string& test) const;
     void refreshTests(); // the scenarios, their tags and the checklists
@@ -224,12 +235,19 @@ private:
     bool m_confirmDelete = false;
 
     bool m_testsPage = false;                        // the detail panel shows the picked test, else the picked report
+    enum class DetailNote { None, Checklists, History }; // those tabs have nothing of their own to show there until something is picked
+    DetailNote m_detailNote = DetailNote::None;
     bool m_reportsVisible = true, m_testsVisible = false;
     bool m_selectTests = false;                      // bring the Tests panel forward next frame
     std::vector<TestItem> m_items;                   // the scenarios and their variants
     std::string m_itemsKey;                          // files and times m_items was read from
     std::map<std::string, TestResult> m_results;     // by id
     std::vector<std::string> m_others;               // ids of m_results that aren't scenarios: random input, mp_test
+    struct Kept {
+        std::string build, date;
+        bool older = false; // of another build than the one that is built now
+    };
+    std::map<std::string, Kept> m_kept; // results in m_results that come from the build history, not from a run of this session
     std::string m_testSelected;                      // an id, or ""
     std::string m_testFilter;                        // "", "suite <name>" or "tag <name>"
     char m_testSearch[128] = {};
@@ -248,6 +266,11 @@ private:
         std::vector<std::string> undo, redo;
         ScenarioCheck added;    // the row for a new check
     } m_scenario;
+    struct Recorded {
+        std::string project, file, name; // file "": the run left no recording
+        uint32_t tick = 0;
+    };
+    std::future<Recorded> m_recording;
     struct Fields : StateFields {
         std::string key; // game, seed, scene, recording and tick they are of
     } m_fields;
@@ -269,8 +292,9 @@ private:
         float split = 0.5f;
     } m_view;
     struct NewTest {
-        int kind = 0; // the game at a tick, its menus, a scene, performance
-        std::string name, scene, when = "2s", press, camera = "0 3 -8 0 0";
+        int kind = 4; // the game at a tick, its menus, a scene, performance, gameplay (a scenario)
+        std::string name, scene, when = "2s", press, camera = "0 3 -8 0 0", length = "5s", recording;
+        int seed = 1;
         int frame = 120;
         std::string error;
     } m_new;
@@ -295,6 +319,13 @@ private:
     std::string m_jobProject;          // the project the job is for
     std::vector<TestItem> m_afterBuild;
     bool m_buildFirst = false;         // build before every run
+    struct BuildLog {
+        std::mutex mutex;
+        std::string text, last;
+    };
+    std::shared_ptr<BuildLog> m_buildLog; // of the last build of this project; the job's thread writes it
+    bool m_showBuildLog = false;
+    std::vector<TestItem> m_offerBuild; // the run that waits for [Build and Run]
     std::string m_bisectTest, m_bisectOutput; // of the last search
     std::vector<Muted> m_muted;        // qa/muted.txt
     std::string m_today;

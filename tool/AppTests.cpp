@@ -11,6 +11,7 @@
 #include <mkkit/Status.h>
 #include <mkkit/Style.h>
 
+#include <mkcontract/Project.h>
 #include <mkcontract/Text.h>
 
 #include <SDL3/SDL.h>
@@ -104,6 +105,31 @@ std::vector<uint32_t> wholeNumbers(const std::string& text) {
     return out;
 }
 
+// What the engine says about a check that failed: "<file>:3 tick 300 playerCount == 2 (got 1)", "line 3 tick ..." from the history
+struct FailedCheck {
+    size_t line = 0; // in the file, from 1
+    uint32_t tick = 0;
+    std::string got, message;
+};
+
+std::vector<FailedCheck> failedChecks(const TestResult& r) {
+    std::vector<FailedCheck> out;
+    if (r.state != TestState::Failed && r.state != TestState::Flaky) return out;
+    for (const std::string& m : r.failures) {
+        const size_t at = m.find(" tick ");
+        if (at == std::string::npos) continue;
+        size_t from = at;
+        while (from > 0 && m[from - 1] >= '0' && m[from - 1] <= '9') --from;
+        FailedCheck f;
+        f.line = std::strtoul(m.c_str() + from, nullptr, 10);
+        f.tick = static_cast<uint32_t>(std::strtoul(m.c_str() + at + 6, nullptr, 10));
+        if (const size_t got = m.rfind("(got "); got != std::string::npos && m.back() == ')') f.got = m.substr(got + 5, m.size() - got - 6);
+        f.message = m;
+        if (f.line) out.push_back(std::move(f));
+    }
+    return out;
+}
+
 } // namespace
 
 const char* testKindLabel(TestKind kind) {
@@ -169,11 +195,32 @@ void App::refreshHistory() {
     for (size_t i = 0; i < m_builds.size(); ++i)
         if (!id.empty() && m_builds[i].id == id) newest = i;
     for (TestChange& c : compareBuilds(m_builds, newest)) m_changes[c.id] = std::move(c);
+    // The list keeps the last outcome of each test over a restart: the latest one of this system's builds
+    for (const TestItem& item : m_items) {
+        if (m_results.count(item.id) && !m_kept.count(item.id)) continue; // run in this session
+        const BuildRecord* build = nullptr;
+        const TestRecord* record = nullptr;
+        for (const BuildRecord& b : m_builds)
+            if (const TestRecord* t = b.find(item.id); t && b.system == m_builds[newest].system && (!record || t->date > record->date)) build = &b, record = t;
+        if (!record) continue;
+        TestResult r;
+        r.id = item.id, r.file = item.file, r.state = record->state, r.seconds = record->seconds, r.runs = record->runs, r.failedRuns = record->failedRuns;
+        if (!record->message.empty()) r.failures = {record->message};
+        m_results[item.id] = std::move(r);
+        m_kept[item.id] = {build->label(), record->date, !id.empty() && build->id != id};
+    }
 }
 
 bool App::needBuild(const std::string& exe) {
     if (!exe.empty()) return false;
-    setStatus(trf("Build the game first (build.bat in %s): no executables in build\\<os>\\Release\\bin", buildRoot(m_project).c_str()), true);
+#if defined(_WIN32)
+    const char* folder = "build\\windows\\Release\\bin";
+#elif defined(__APPLE__)
+    const char* folder = "build/macos/Release/bin";
+#else
+    const char* folder = "build/linux/Release/bin";
+#endif
+    setStatus(trf("Build the game first ([Build the Game] under Tests): nothing in %s", mkcontract::joinPath(buildRoot(m_project), folder).c_str()), true);
     return true;
 }
 
@@ -213,7 +260,17 @@ void App::startBuild(std::vector<TestItem> then) {
     }
     m_afterBuild = std::move(then);
     m_jobProject = m_project.directory;
-    m_job.start({.label = tr("Building the game"), .args = args, .stop = mkkit::StopMode::Kill, .timeoutSeconds = 0, .key = "build", .after = {}, .quiet = false, .readProgress = {}});
+    auto log = std::make_shared<BuildLog>();
+    m_buildLog = log;
+    const auto read = [log](const std::string& line, mkkit::JobProgress&) {
+        constexpr size_t kMost = 256 * 1024; // the end is what says what went wrong
+        const std::lock_guard<std::mutex> lock(log->mutex);
+        log->text += line + "\n";
+        if (log->text.size() > kMost) log->text.erase(0, log->text.find('\n', log->text.size() - kMost) + 1);
+        if (!line.empty()) log->last = line;
+        return false; // it stays in the job's output too
+    };
+    m_job.start({.label = tr("Building the game"), .args = args, .stop = mkkit::StopMode::Kill, .timeoutSeconds = 0, .key = "build", .after = {}, .quiet = false, .readProgress = read});
 }
 
 void App::startBisect(const std::string& test, bool engine) {
@@ -252,11 +309,28 @@ void App::startCoverageRun() {
                  .stop = mkkit::StopMode::Ask, .timeoutSeconds = 0, .key = "coverage", .after = {}, .quiet = false, .readProgress = {}});
 }
 
+void App::installTool(const std::string& manager, const std::string& name) {
+    if (m_job.running()) return;
+    m_jobProject = m_project.directory;
+    m_installing = name;
+    m_job.start({.label = trf("Installing %s", name.c_str()), .args = {manager, "--install-tool", name}, .stop = mkkit::StopMode::Ask, .timeoutSeconds = 0, .key = "install", .after = {}, .quiet = false, .readProgress = {}});
+}
+
 void App::pollJob() {
     if (!m_job.takeFinished()) return;
     const std::vector<TestItem> then = std::exchange(m_afterBuild, {});
     if (m_jobProject != m_project.directory) return;
     const bool ok = m_job.exitCode() == 0 && !m_job.stopped();
+    if (m_job.key() == "install") {
+        if (m_job.stopped()) return;
+        if (!ok) return setStatus(trf("Cannot install %s:\n%s", m_installing.c_str(), lastLines(m_job.output(), 4).c_str()), true);
+        setStatus(trf("Installed %s", m_installing.c_str()), false);
+        std::vector<TestItem> waiting;
+        for (const TestItem& i : m_items)
+            if (const auto it = m_results.find(i.id); it != m_results.end() && it->second.needs == m_installing) waiting.push_back(i);
+        if (!waiting.empty()) run(waiting);
+        return;
+    }
     if (m_job.key() == "coverage") {
         m_coverageOutput = m_job.output();
         m_coverageRead = false;
@@ -278,17 +352,74 @@ void App::pollJob() {
     }
     m_sinceBuildCheck = 1e9;
     if (!ok) {
-        if (!m_job.stopped()) setStatus(trf("The build failed:\n%s", lastLines(m_job.output(), 8).c_str()), true);
+        if (!m_job.stopped()) {
+            m_notices.add(trf("The build failed:\n%s", lastLines(m_job.output(), 8).c_str()), true, [this] { m_showBuildLog = true; });
+            m_showBuildLog = true;
+        }
         return;
     }
     m_changedSource.clear();
-    if (then.empty()) setStatus(tr("Built the game"), false);
-    else runBuilt(then);
+    m_notices.clear(); // "build it first" and the last failed build are over
+    setStatus(tr("Built the game"), false);
+    if (!then.empty()) runBuilt(then);
 }
 
 void App::run(const std::vector<TestItem>& items) {
+    const bool unbuilt = !items.empty() && !m_memoryCheck && headlessExe(m_project).empty();
     if (m_buildFirst && !items.empty()) startBuild(items);
+    else if (unbuilt && !m_job.running() && !buildEngine(m_project).empty()) m_offerBuild = items;
     else runBuilt(items);
+}
+
+void App::drawBuildOffer() {
+    if (!m_offerBuild.empty() && !ImGui::IsPopupOpen("##buildoffer")) ImGui::OpenPopup("##buildoffer");
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    if (!ImGui::BeginPopupModal("##buildoffer", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_AlwaysAutoResize)) {
+        m_offerBuild.clear();
+        return;
+    }
+    ImGui::TextUnformatted(tr("The game isn't built yet. Build it, then run the tests?"));
+    ImGui::Spacing();
+    if (mkkit::actionButton(kIconPlay, tr("Build and Run"), {.primary = true, .iconFont = iconFont})) {
+        startBuild(std::exchange(m_offerBuild, {}));
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::SameLine();
+    if (mkkit::actionButton(kIconCancel, tr("Cancel"), {.iconFont = iconFont}) || mkkit::cancelPressed()) {
+        m_offerBuild.clear();
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
+}
+
+std::string App::buildLogText() const {
+    if (!m_buildLog) return {};
+    const std::lock_guard<std::mutex> lock(m_buildLog->mutex);
+    return m_buildLog->text;
+}
+
+std::string App::lastBuildLine() const {
+    if (!m_buildLog) return {};
+    const std::lock_guard<std::mutex> lock(m_buildLog->mutex);
+    return m_buildLog->last;
+}
+
+void App::drawBuildLog() {
+    if (!m_showBuildLog || !m_buildLog) return;
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(vp->WorkSize.x * 0.75f, vp->WorkSize.y * 0.7f), ImGuiCond_Appearing);
+    if (ImGui::Begin((std::string(tr("Build Log")) + "###buildlog").c_str(), &m_showBuildLog, ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings)) {
+        const std::string text = buildLogText();
+        if (mkkit::actionButton(kIconCopy, tr("Copy"), {.iconFont = iconFont})) SDL_SetClipboardText(text.c_str());
+        // Follows the newest line unless it was scrolled up
+        ImGui::BeginChild("##log", ImVec2(0, 0), ImGuiChildFlags_Borders, ImGuiWindowFlags_HorizontalScrollbar);
+        const bool atEnd = ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - 4.0f;
+        ImGui::TextUnformatted(text.c_str(), text.c_str() + text.size());
+        if (atEnd) ImGui::SetScrollHereY(1.0f);
+        ImGui::EndChild();
+    }
+    ImGui::End();
 }
 
 void App::runBuilt(const std::vector<TestItem>& items) {
@@ -305,13 +436,49 @@ void App::runBuilt(const std::vector<TestItem>& items) {
         }
         TestResult& r = m_results[item.id];
         r = {};
+        m_kept.erase(item.id);
         r.id = item.id, r.file = item.file, r.state = TestState::Failed, r.failures = {error};
+        if (!task.needs.empty()) r.state = TestState::NotRun, r.needs = task.needs; // nothing wrong with the game
     }
     startTasks(std::move(tasks));
 }
 
 void App::runSelected() {
     if (const TestItem* item = selectedTest()) run({*item});
+}
+
+void App::openTestAtTick(const TestItem& item, uint32_t tick) {
+    if (editorExe(m_project.engine).empty()) return startEditor({}, tick, item.id); // says what is missing
+    std::string error;
+    const std::string file = scenarioToRun(item, workFolder(m_project), error);
+    if (file.empty()) return setStatus(trf("Cannot open %s: %s", item.id.c_str(), error.c_str()), true);
+    std::string text;
+    mkcontract::readFile(file, text);
+    if (const std::string inputs = ScenarioDoc::parse(text).value("inputs"); !inputs.empty())
+        return startEditor(mkcontract::joinPath(folderOf(file), inputs), tick, item.id);
+    const std::string headless = headlessExe(m_project);
+    if (needBuild(headless)) return;
+    std::string name = item.id;
+    for (char& c : name)
+        if (std::string("<>:\"/\\|?* []=,").find(c) != std::string::npos) c = '_';
+    const std::string recording = mkcontract::joinPath(workFolder(m_project), name + ".rec");
+    std::error_code ec;
+    std::filesystem::create_directories(mkcontract::pathOf(workFolder(m_project)), ec);
+    std::filesystem::remove(mkcontract::pathOf(recording), ec);
+    std::vector<std::string> args = scenarioArgs(headless, file, false);
+    args.insert(args.end(), {"--record-inputs", recording});
+    m_recording = std::async(std::launch::async, [args, recording, tick, id = item.id, project = m_project.directory] {
+        mkkit::runProgram(args, {.stop = mkkit::StopMode::Kill, .timeoutSeconds = kScenarioTimeout, .stopRequested = {}, .progress = {}, .readProgress = {}, .commit = {}, .environment = {}});
+        return Recorded{project, mkcontract::pathExists(recording) ? recording : std::string(), id, tick};
+    });
+}
+
+void App::takeRecording() {
+    if (!isReady(m_recording)) return;
+    const Recorded done = m_recording.get();
+    if (done.project != m_project.directory) return;
+    if (done.file.empty()) setStatus(trf("The run of %s left no recording", done.name.c_str()), true);
+    else startEditor(done.file, done.tick, done.name);
 }
 
 void App::updateExpected(const std::string& file) {
@@ -366,6 +533,7 @@ void App::pollRuns() {
         if (std::none_of(m_items.begin(), m_items.end(), [&](const TestItem& i) { return i.id == id; }) && std::find(m_others.begin(), m_others.end(), id) == m_others.end())
             m_others.push_back(id);
         m_results[id] = std::move(r);
+        m_kept.erase(id);
     }
     // One that is in the list by now (a report that was just saved as a scenario)
     std::erase_if(m_others, [this](const std::string& id) { return std::any_of(m_items.begin(), m_items.end(), [&](const TestItem& i) { return i.id == id; }); });
@@ -398,7 +566,7 @@ void App::checkBuild(double dt) {
 }
 
 bool App::hasResults() const {
-    return m_runner.left() == 0 && std::any_of(m_results.begin(), m_results.end(), [](const auto& r) { return r.second.ended(); });
+    return m_runner.left() == 0 && std::any_of(m_results.begin(), m_results.end(), [this](const auto& r) { return r.second.ended() && !m_kept.count(r.first); });
 }
 
 void App::exportResults() { m_saveResults.saveFile(window, {{"JUnit XML", "xml"}}, mkcontract::joinPath(m_project.directory, "test-results.xml")); }
@@ -412,7 +580,7 @@ void App::writeResults(std::string path) {
         const auto it = m_results.find(id);
         TestResult none;
         none.id = id;
-        cases.push_back(testCase(it == m_results.end() ? none : it->second)); // one that didn't run is in the file as skipped
+        cases.push_back(testCase(it == m_results.end() || m_kept.count(id) ? none : it->second)); // one that didn't run is in the file as skipped
     };
     for (const TestItem& i : m_items) add(i.id);
     for (const std::string& id : m_others) add(id);
@@ -450,6 +618,7 @@ void App::drawTestsPanel() {
     m_testsVisible = visible;
     if (visible) {
         if (!m_reportsVisible || ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) m_testsPage = true;
+        if (ImGui::IsWindowAppearing() || ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) m_detailNote = DetailNote::None;
         drawTests();
     }
     ImGui::End();
@@ -494,7 +663,10 @@ void App::drawTests() {
     ImGui::EndDisabled();
     unsigned passed = 0, failed = 0, flaky = 0;
     for (const auto& [id, r] : m_results) passed += r.state == TestState::Passed, failed += r.state == TestState::Failed, flaky += r.state == TestState::Flaky;
-    const std::string counts = flaky ? trf("%u passed, %u flaky, %u failed", passed, flaky, failed) : trf("%u passed, %u failed", passed, failed);
+    unsigned cant = 0;
+    for (const auto& [id, r] : m_results) cant += !r.needs.empty();
+    std::string counts = flaky ? trf("%u passed, %u flaky, %u failed", passed, flaky, failed) : trf("%u passed, %u failed", passed, failed);
+    if (cant) counts += ", " + trf("%u can't run", cant);
     form::sameLineIfFits(ImGui::CalcTextSize(counts.c_str()).x); // a narrow panel: on the next line, not cut off
     ImGui::AlignTextToFramePadding();
     ImGui::TextDisabled("%s", counts.c_str());
@@ -510,6 +682,15 @@ void App::drawTests() {
         ImGui::BeginDisabled(m_job.running() || m_runner.left() > 0);
         if (mkkit::actionButton(kIconPlay, tr("Build the Game"), {.iconFont = iconFont, .tooltip = tr("Runs the engine's build script for this project")})) startBuild({});
         ImGui::EndDisabled();
+    }
+    if (m_buildLog) {
+        const bool building = m_job.running() && m_job.key() == "build";
+        if (mkkit::actionButton(nullptr, tr("Build Log"), {.iconFont = iconFont})) m_showBuildLog = true;
+        if (building) {
+            ImGui::SameLine();
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextDisabled("%s", lastBuildLine().c_str());
+        }
     }
 
     for (const std::string& p : m_testProblems) {
@@ -544,23 +725,25 @@ void App::drawTests() {
     const float height = std::max(ImGui::GetContentRegionAvail().y - below - ImGui::GetStyle().ItemSpacing.y, ImGui::GetFrameHeight() * 4.0f);
     ImGui::BeginChild("##scenarios", ImVec2(0, height));
     if (m_items.empty() && m_others.empty()) {
-        mkkit::emptyState(tr("No tests yet. Save a scenario from a report ([Save as Scenario]) or from editor play, or add a picture or performance test above."));
+        mkkit::emptyState(tr("No tests yet. Add one with [New Test...], or save a scenario from a report ([Save as Scenario]) or from editor play."));
     } else if (shown.empty() && m_others.empty()) {
         mkkit::noMatches();
     }
     const auto row = [&](const std::string& id, const std::string& about, const TestItem* item) {
         const auto it = m_results.find(id);
         const TestState state = it == m_results.end() ? TestState::NotRun : it->second.state;
+        const bool cantRun = it != m_results.end() && !it->second.needs.empty();
         std::string detail = about;
         const auto add = [&](const std::string& s) { detail += (detail.empty() ? "" : ", ") + s; };
-        if (it != m_results.end() && it->second.runs > 1) add(trf("%u of %u runs failed", it->second.failedRuns, it->second.runs));
+        if (it != m_results.end() && it->second.runs > 1 && !m_kept.count(id)) add(trf("%u of %u runs failed", it->second.failedRuns, it->second.runs));
+        if (const auto kept = m_kept.find(id); kept != m_kept.end() && (kept->second.older || !m_changedSource.empty())) add(tr("older build"));
         if (const auto change = m_changes.find(id); change != m_changes.end() && state != TestState::Running) {
             const TestChange& c = change->second;
             if (c.kind == TestChange::Kind::Broke && !c.since.empty()) add(trf("broke after %s", c.since.c_str()));
             else if (c.kind == TestChange::Kind::StillFailing || c.kind == TestChange::Kind::Fixed || c.slower()) add(changeLabel(c.kind));
         }
         ImGui::PushID(id.c_str());
-        const mkkit::ListRowResult r = mkkit::listRow({.id = "test", .name = id, .detail = detail, .state = stateLabel(state), .stateColor = stateColor(state), .picture = {}, .selected = m_testSelected == id});
+        const mkkit::ListRowResult r = mkkit::listRow({.id = "test", .name = id, .detail = detail, .state = cantRun ? tr("can't run") : stateLabel(state), .stateColor = cantRun ? mkkit::warning() : stateColor(state), .picture = {}, .selected = m_testSelected == id});
         if (r.clicked) m_testSelected = id;
         if (r.opened && item) run({*item});
         if (ImGui::BeginPopupContextItem("##testmenu")) {
@@ -759,10 +942,10 @@ void App::drawChecks(const TestItem& item) {
         ImGui::TableSetupColumn(tr("Value"), 0, 2.0f);
         ImGui::TableSetupColumn("##delete", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFrameHeight());
         ImGui::TableHeadersRow();
-        const auto row = [&](ScenarioCheck& c) {
+        const auto row = [&](ScenarioCheck& c, const std::string& got = {}) { // got: what a failing check found
             bool changed = false;
-            const auto cell = [&](const char* id, std::string& value, const char* hint) {
-                ImGui::SetNextItemWidth(-FLT_MIN);
+            const auto cell = [&](const char* id, std::string& value, const char* hint, float beside = 0.0f) {
+                ImGui::SetNextItemWidth(beside > 0.0f ? -beside - ImGui::GetStyle().ItemInnerSpacing.x : -FLT_MIN);
                 if (const auto [edited, text] = field(id, value, hint); edited) value = mkcontract::trim(text), changed = true;
             };
             ImGui::TableNextRow();
@@ -781,14 +964,30 @@ void App::drawChecks(const TestItem& item) {
                 ImGui::EndCombo();
             }
             ImGui::TableNextColumn();
-            cell("##value", c.value, "0");
+            const std::string had = got.empty() ? std::string() : trf("got %s", got.c_str());
+            cell("##value", c.value, "0", had.empty() ? 0.0f : ImGui::CalcTextSize(had.c_str()).x);
+            if (!had.empty()) {
+                ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextColored(mkkit::danger(), "%s", had.c_str());
+            }
             ImGui::TableNextColumn();
             return changed;
         };
+        std::vector<FailedCheck> failed;
+        if (const auto it = m_results.find(item.id); it != m_results.end()) failed = failedChecks(it->second);
         for (const ScenarioDoc::Check& check : doc.checks()) {
             ImGui::PushID(static_cast<int>(check.line));
             ScenarioCheck c = check.check;
-            if (row(c)) {
+            // The failing check is marked, with what the game had instead. Not when the line says something else by now
+            const auto f = std::find_if(failed.begin(), failed.end(), [&](const FailedCheck& x) { return x.line == check.line + 1 && x.message.find(" " + check.check.path + " ") != std::string::npos; });
+            const bool edited = row(c, f == failed.end() ? std::string() : f->got);
+            if (f != failed.end()) {
+                ImVec4 red = mkkit::danger();
+                red.w = 0.22f;
+                ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg0, ImGui::GetColorU32(red));
+            }
+            if (edited) {
                 if (const std::string problem = checkProblem(c); problem.empty()) editScenario([&](ScenarioDoc& d) { d.setCheck(check.line, c); });
                 else setStatus(trf("Not saved: %s", problem.c_str()), true);
             }
@@ -856,14 +1055,19 @@ void App::drawTestDetail() {
     const TestItem* selected = selectedTest();
     ImGui::TextUnformatted(m_testSelected.c_str());
     ImGui::SameLine();
-    ImGui::TextColored(stateColor(r.state), "%s", stateLabel(r.state));
+    ImGui::TextColored(r.needs.empty() ? stateColor(r.state) : mkkit::warning(), "%s", r.needs.empty() ? stateLabel(r.state) : tr("can't run"));
     if (r.ended() && r.checks > 0) {
         ImGui::SameLine();
         ImGui::TextDisabled("%s", trf("%u check(s), %u failed", r.checks, r.failed).c_str());
     }
-    if (r.runs > 1) {
+    if (r.runs > 1 && !m_kept.count(m_testSelected)) {
         ImGui::SameLine();
         ImGui::TextDisabled("%s", trf("%u of %u runs failed", r.failedRuns, r.runs).c_str());
+    }
+    if (const auto kept = m_kept.find(m_testSelected); kept != m_kept.end()) {
+        const bool older = kept->second.older || !m_changedSource.empty();
+        const std::string when = trf("From the run of %s, build %s", kept->second.date.c_str(), kept->second.build.c_str());
+        ImGui::TextDisabled("%s", older ? (when + " (" + tr("older build") + ")").c_str() : when.c_str());
     }
     const TestItem item = selected ? *selected : TestItem{};
     if (selected) {
@@ -897,6 +1101,21 @@ void App::drawTestDetail() {
         if (iconButton(kIconFolderOpen, tr("Show File"), tr("Opens the folder that holds the file"))) SDL_OpenURL(("file:///" + folderOf(file)).c_str());
     }
     drawMute(r);
+    if (selected && item.kind == TestKind::Scenario && m_opensAtTick) {
+        if (const std::vector<FailedCheck> failed = failedChecks(r); !failed.empty()) {
+            const uint32_t tick = std::min_element(failed.begin(), failed.end(), [](const FailedCheck& a, const FailedCheck& b) { return a.tick < b.tick; })->tick;
+            ImGui::BeginDisabled(m_recording.valid());
+            if (mkkit::actionButton(kIconLaunch, trf("Open at Tick %u", tick).c_str(), {.primary = true, .iconFont = iconFont, .tooltip = tr("The editor plays this test up to the first failing check and pauses there")}))
+                openTestAtTick(item, std::max<uint32_t>(1, tick));
+            ImGui::EndDisabled();
+            if (m_recording.valid()) {
+                ImGui::SameLine();
+                mkkit::spinner();
+                ImGui::SameLine();
+                ImGui::TextDisabled("%s", tr("Recording the run..."));
+            }
+        }
+    }
     if (selected && r.state == TestState::Failed && item.kind != TestKind::Performance && buildRoot(m_project) == m_project.directory) {
         ImGui::BeginDisabled(m_job.running());
         if (mkkit::actionButton(kIconHistory, tr("Find the Change"), {.iconFont = iconFont, .tooltip = tr("Builds earlier commits in a copy of the repository and runs this test on them, to name the commit that broke it. Takes a few builds")}))
@@ -912,6 +1131,14 @@ void App::drawTestDetail() {
     ImGui::PushStyleColor(ImGuiCol_Text, r.state == TestState::Failed ? mkkit::danger() : mkkit::warning());
     for (const std::string& line : r.failures) ImGui::TextWrapped("%s", line.c_str());
     ImGui::PopStyleColor();
+    if (!r.needs.empty()) {
+        if (const std::string manager = mkcontract::installedManager(); !manager.empty()) {
+            ImGui::BeginDisabled(m_job.running());
+            if (mkkit::actionButton(kIconAdd, trf("Install %s", r.needs.c_str()).c_str(), {.primary = true, .iconFont = iconFont, .tooltip = tr("MkManager installs it, then the tests that wait for it run")}))
+                installTool(manager, r.needs);
+            ImGui::EndDisabled();
+        }
+    }
     if (!ImGui::BeginTabBar("##testtabs")) return;
     if (selected && item.kind != TestKind::Save && item.kind != TestKind::Screens && ImGui::BeginTabItem(item.kind == TestKind::Picture ? tr("Picture") : item.kind == TestKind::Performance ? tr("Numbers") : tr("Test"))) {
         if (item.kind == TestKind::Picture) drawPicture(item);
@@ -947,6 +1174,7 @@ void App::drawChecklistsPanel() {
         ImGui::End();
         return;
     }
+    if (ImGui::IsWindowAppearing()) m_detailNote = DetailNote::Checklists;
     const auto make = [this] {
         if (mkkit::actionButton(kIconAdd, tr("New Checklist..."), {.iconFont = iconFont})) {
             m_newChecklist = tr("Before a release");
@@ -1048,6 +1276,7 @@ void App::drawHistoryPanel() {
         ImGui::End();
         return;
     }
+    if (ImGui::IsWindowAppearing()) m_detailNote = DetailNote::History;
     if (m_builds.empty()) {
         drawHealth();
         drawCoverage();
@@ -1074,6 +1303,7 @@ void App::drawHistoryPanel() {
                             .selected = m_testsPage && m_testSelected == c->id, .tooltip = c->message.empty() ? nullptr : c->message.c_str()})) {
             m_testSelected = c->id;
             m_testsPage = true;
+            m_detailNote = DetailNote::None;
         }
         ImGui::PopID();
     }
@@ -1131,6 +1361,7 @@ void App::drawHealth() {
             ImGui::Indent();
             if (ImGui::Selectable(m_reports[i].crashSite.c_str(), !m_testsPage && m_selected == static_cast<int>(i))) {
                 m_testsPage = false;
+                m_detailNote = DetailNote::None;
                 m_shell.dock.show("Detail");
                 select(static_cast<int>(i));
             }

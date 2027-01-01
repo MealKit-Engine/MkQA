@@ -358,22 +358,31 @@ void App::drawPicture(const TestItem& item) {
 
 void App::drawNewTest() {
     ImGui::BeginDisabled(!m_project.valid);
-    if (mkkit::actionButton(kIconAdd, tr("New Test..."), {.iconFont = iconFont, .tooltip = tr("A picture or a performance test. Scenarios are saved from a report")})) {
+    if (mkkit::actionButton(kIconAdd, tr("New Test..."), {.iconFont = iconFont, .tooltip = tr("A gameplay, picture or performance test. A scenario can be saved from a report too")})) {
         m_new.error.clear();
         ImGui::OpenPopup("##newtest");
     }
     ImGui::EndDisabled();
     if (!ImGui::BeginPopup("##newtest")) return;
     ImGui::Dummy(ImVec2(420.0f * form::dpi(), 0.0f));
-    const char* kinds[] = {tr("Picture of the game"), tr("Picture of a menu"), tr("Picture of a scene"), tr("Performance test")};
+    const char* kinds[] = {tr("Picture of the game"), tr("Picture of a menu"), tr("Picture of a scene"), tr("Performance test"), tr("Gameplay test")};
+    constexpr int kGameplay = 4, kOrder[] = {kGameplay, 0, 1, 2, 3}; // the usual kind first
     form::label(tr("Kind"));
     if (ImGui::BeginCombo("##kind", kinds[m_new.kind])) {
-        for (int i = 0; i < static_cast<int>(std::size(kinds)); ++i)
+        for (const int i : kOrder)
             if (ImGui::Selectable(kinds[i], i == m_new.kind)) m_new.kind = i;
         ImGui::EndCombo();
     }
     form::label(tr("Name"));
     inputText("##name", m_new.name, "arena");
+    if (m_new.kind == kGameplay) {
+        form::label(tr("Length"), tr("Ticks or time the test runs for"));
+        inputText("##length", m_new.length, "300, 5s");
+        form::label(tr("Seed"));
+        if (ImGui::InputInt("##newseed", &m_new.seed)) m_new.seed = std::max(0, m_new.seed);
+        form::label(tr("Recording"), tr("An input recording in tests/. Without one the bot plays"));
+        inputText("##recording", m_new.recording, tr("none, the bot plays"));
+    }
     if (m_new.kind == 0) {
         form::label(tr("Tick or time"), tr("The bot plays until then, the same way every time"));
         inputText("##when", m_new.when, "300, 2.5s");
@@ -391,6 +400,7 @@ void App::drawNewTest() {
         form::label(tr("Camera"), tr("Its place x y z in meters, then yaw and pitch in degrees"));
         inputText("##camera", m_new.camera, "0 3 -8 0 0");
     }
+    if (m_new.kind == kGameplay) ImGui::TextWrapped("%s", tr("Then say under Checks what must be true, such as a field's value after 3s."));
     if (!m_new.error.empty()) ImGui::TextColored(mkkit::danger(), "%s", m_new.error.c_str());
     ImGui::BeginDisabled(mkcontract::trim(m_new.name).empty());
     if (mkkit::actionButton(kIconAdd, tr("Add"), {.primary = true, .iconFont = iconFont})) {
@@ -403,7 +413,31 @@ void App::drawNewTest() {
         const bool there = mkcontract::readFile(file, before);
         m_new.error.clear();
         bool ok = true;
-        if (m_new.kind == 3) {
+        if (m_new.kind == kGameplay) {
+            const std::string folder = mkcontract::joinPath(m_project.directory, "tests");
+            const std::string path = mkcontract::joinPath(folder, name + ".scenario");
+            const std::string length = mkcontract::trim(m_new.length);
+            std::error_code ec;
+            if (name.find_first_of("<>:\"/\\|?*.") != std::string::npos) m_new.error = tr("The name can't have \\ / : * ? \" < > | or a dot");
+            else if (!isTime(length) || tickOf(length, m_project.tickRate) == 0) m_new.error = tr("Length is a number of ticks (300) or a time (5s)");
+            else if (mkcontract::pathExists(path)) m_new.error = trf("tests/%s.scenario is there already", name.c_str());
+            else {
+                ScenarioDoc doc = ScenarioDoc::parse("");
+                doc.setValue("seed", std::to_string(m_new.seed));
+                doc.setValue("scene", scene);
+                doc.setValue("inputs", mkcontract::trim(m_new.recording));
+                doc.setValue("ticks", std::to_string(tickOf(length, m_project.tickRate)));
+                std::filesystem::create_directories(mkcontract::pathOf(folder), ec);
+                if (!mkcontract::writeFile(path, doc.text())) m_new.error = trf("Cannot write %s", path.c_str());
+                else {
+                    refreshTests();
+                    m_testSelected = name, m_testsPage = true;
+                    m_new.name.clear();
+                    ImGui::CloseCurrentPopup();
+                }
+            }
+            ok = false; // nothing to check below
+        } else if (m_new.kind == 3) {
             line = name + (scene.empty() ? "" : " scene " + scene);
             ok = mkcontract::writeFile(file, withPerfRun(before, line));
             if (!ok) m_new.error = trf("Cannot write %s", file.c_str());

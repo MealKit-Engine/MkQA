@@ -93,7 +93,7 @@ void App::buildCommands(const std::string& userDir) {
     };
     const auto list = [this] { return m_listFocused; };
     using namespace mkkit::keys;
-    m_shell.help = {.page = "manual/game_code.html", .section = "tests-in-mkqa",
+    m_shell.help = {.page = "manual/qa.html", .section = {},
                     .panels = {{"Reports", "manual/multiplayer.html#reports-as-a-team"}, {"Detail", "manual/multiplayer.html#reports-as-a-team"}},
                     .about = "MkQA " MKQA_VERSION};
     m_shell.setup(&tr, userDir, iconFont, {
@@ -270,6 +270,9 @@ bool App::useProject(const std::string& directory) {
     stopRuns(); // the other project's tests
     m_job.stop();
     m_afterBuild.clear();
+    m_buildLog.reset();
+    m_showBuildLog = false;
+    m_offerBuild.clear();
     m_bisectTest.clear(), m_bisectOutput.clear();
     m_coverageRead = false;
     m_project = p;
@@ -301,6 +304,7 @@ bool App::useProject(const std::string& directory) {
     select(-1);
     refresh();
     m_results.clear();
+    m_kept.clear();
     m_others.clear();
     m_finished.clear();
     m_updating.clear();
@@ -349,6 +353,7 @@ void App::frame(double dt) {
     else finishLoading(); // a --frames run shows the whole list at once
     pollRuns();
     pollJob();
+    takeRecording();
     checkBuild(dt);
     if (languageOverride.empty()) mkkit::followLanguage(); // MkManager or another Mk tool changed the suite language
     m_shell.frame([this](const char* query, const mkkit::Palette::Add& add) { paletteItems(query, add); });
@@ -375,6 +380,8 @@ void App::frame(double dt) {
         m_selectTests = false;
     }
     drawDeletePopup();
+    drawBuildOffer();
+    drawBuildLog();
     drawIssuePopup();
     drawNotices();
 }
@@ -484,7 +491,9 @@ void App::drawDetailPanel() {
     bool* open = m_shell.dock.panel("Detail"); // nullptr: closed
     if (!open) return;
     if (ImGui::Begin(panelTitle(kIconInspector, "Detail").c_str(), open)) {
-        if (m_testsPage) drawTestDetail();
+        if (m_detailNote == DetailNote::Checklists) mkkit::emptyState(tr("Answer each item on the left: Works, Broken or Skip. An answer is kept for the build."));
+        else if (m_detailNote == DetailNote::History) mkkit::emptyState(tr("Pick a changed test or a new crash on the left to see it here."));
+        else if (m_testsPage) drawTestDetail();
         else drawDetail();
     }
     ImGui::End();
