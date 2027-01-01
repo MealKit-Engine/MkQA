@@ -364,9 +364,18 @@ void App::pollJob() {
     if (!then.empty()) runBuilt(then);
 }
 
+bool App::needsGame(const std::vector<TestItem>& items) const {
+    return std::any_of(items.begin(), items.end(), [this](const TestItem& item) {
+        if (item.kind != TestKind::Picture) return item.kind != TestKind::Screens;
+        const auto shot = std::find_if(m_shots.begin(), m_shots.end(), [&](const Shot& s) { return s.name == item.name; });
+        return shot == m_shots.end() || shot->game;
+    });
+}
+
 void App::run(const std::vector<TestItem>& items) {
-    const bool unbuilt = !items.empty() && !m_memoryCheck && headlessExe(m_project).empty();
-    if (m_buildFirst && !items.empty()) startBuild(items);
+    const bool game = needsGame(items);
+    const bool unbuilt = game && !m_memoryCheck && headlessExe(m_project).empty();
+    if (m_buildFirst && game) startBuild(items);
     else if (unbuilt && !m_job.running() && !buildEngine(m_project).empty()) m_offerBuild = items;
     else runBuilt(items);
 }
@@ -423,7 +432,8 @@ void App::drawBuildLog() {
 }
 
 void App::runBuilt(const std::vector<TestItem>& items) {
-    if (testExe().empty()) return;
+    // Screen checks and scene pictures run without a game build
+    if ((m_memoryCheck || needsGame(items)) && testExe().empty()) return;
     RunSettings settings{static_cast<unsigned>(m_retries), static_cast<unsigned>(std::max(1, m_repeat)), m_soakMinutes * 60.0, 0};
     settings.memoryCheck = m_memoryCheck;
     std::vector<RunTask> tasks;
@@ -544,6 +554,7 @@ void App::pollRuns() {
         if (build.empty()) build = r.build;
     if (!m_remember || !m_project.valid) return; // a --frames run keeps nothing
     if (std::exchange(m_checkedResults, false)) return;
+    if (build.empty() && headlessExe(m_project).empty()) return; // only checks that need no game: no build to keep them under
     if (build.empty()) build = askBuild(headlessExe(m_project)); // only mp_test ran: its games write to files
     if (!keepResults(resultsFolder(m_project, m_settings), buildOf(build, headlessExe(m_project)), finished, m_settings.results.empty() ? kKeptBuilds : 0, error))
         setStatus(trf("Cannot keep the results: %s", error.c_str()), true);

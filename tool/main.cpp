@@ -40,6 +40,7 @@
 
 int main(int argc, char** argv) {
     mkqa::tool::Cli cli;
+    SDL_setenv_unsafe("NO_COLOR", "1", 0); // PowerShell's errors go into the build log and reports: no color codes
     mkkit::CommonArgs common; // --frames, --capture, --lang, --select (mkkit/AppFrame.h)
     bool testsPage = false;
     for (int i = 1; i < argc; ++i) {

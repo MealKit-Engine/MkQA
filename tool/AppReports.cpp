@@ -315,7 +315,12 @@ void App::drawList() {
         return;
     }
     if (m_reports.empty()) {
-        mkkit::emptyState(tr("No reports yet. Press F9 in the game to save a bug report; crashes and finished matches show up here too."));
+        std::function<void()> tests; // a new project has tests before it has reports
+        if (!m_items.empty())
+            tests = [this] {
+                if (mkkit::actionButton(kIconBeaker, tr("Show Tests"), {.iconFont = iconFont})) m_selectTests = true;
+            };
+        mkkit::emptyState(tr("No reports yet. Press F9 in the game to save a bug report; crashes and finished matches show up here too."), tests);
         return;
     }
     if (std::none_of(m_reports.begin(), m_reports.end(), [this](const Report& r) { return shown(r); })) {

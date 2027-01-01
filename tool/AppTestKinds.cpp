@@ -374,7 +374,7 @@ void App::drawNewTest() {
         ImGui::EndCombo();
     }
     form::label(tr("Name"));
-    inputText("##name", m_new.name, "arena");
+    inputText("##name", m_new.name, tr("a name, such as arena"));
     if (m_new.kind == kGameplay) {
         form::label(tr("Length"), tr("Ticks or time the test runs for"));
         inputText("##length", m_new.length, "300, 5s");
