@@ -38,6 +38,33 @@ std::string part(const std::string& line, const char* name) {
     return mkcontract::trim(line.substr(from, line.find(',', from) - from));
 }
 
+// "count ms usual frame at name" of each, with | between: the name last, it may have spaces
+std::string blamedText(const std::vector<HitchSystem>& all) {
+    std::string out;
+    for (const HitchSystem& s : all) {
+        std::string name = s.name;
+        for (char& c : name)
+            if (c == '|' || c == '\t' || c == '\n' || c == '\r') c = ' ';
+        out += (out.empty() ? "" : "|") + std::to_string(s.count) + " " + number(s.ms, "%.3f") + " " + number(s.usual, "%.3f") + " " + number(s.frame, "%.3f") + " " + number(s.at, "%.2f") + " " + name;
+    }
+    return out;
+}
+
+std::vector<HitchSystem> parseBlamed(const std::string& text) {
+    std::vector<HitchSystem> out;
+    for (size_t from = 0; from < text.size();) {
+        const size_t end = std::min(text.find('|', from), text.size());
+        const std::string one = text.substr(from, end - from);
+        from = end + 1;
+        HitchSystem s;
+        int used = 0;
+        if (std::sscanf(one.c_str(), "%u %f %f %f %f%n", &s.count, &s.ms, &s.usual, &s.frame, &s.at, &used) != 5) continue;
+        if (static_cast<size_t>(used) + 1 < one.size()) s.name = one.substr(static_cast<size_t>(used) + 1);
+        out.push_back(std::move(s));
+    }
+    return out;
+}
+
 std::string word(std::string s) { // one word in the file, "-" for none
     for (char& c : s)
         if (c == ' ' || c == '\t') c = '_';
@@ -103,6 +130,7 @@ bool readBuild(const std::string& path, BuildRecord& out) {
             p.id = parts[1], p.pc = parts[2], p.settings = parts[3];
             for (const std::string& w : mkcontract::splitWords(parts[4]))
                 if (const size_t eq = w.find('='); eq != std::string::npos) p.values.emplace_back(w.substr(0, eq), std::strtod(w.c_str() + eq + 1, nullptr));
+            if (parts.size() > 5) p.blamed = parseBlamed(parts[5]);
             out.perf.push_back(std::move(p));
         }
     }
@@ -121,6 +149,7 @@ bool writeBuild(const std::string& path, BuildRecord& b, std::string& error) {
     for (const PerfRecord& p : b.perf) {
         text += std::string("perf ") + (p.accepted ? "accepted" : p.failed ? "failed" : "ok") + " " + p.date + "\t" + p.id + "\t" + p.pc + "\t" + p.settings + "\t";
         for (size_t i = 0; i < p.values.size(); ++i) text += (i ? " " : "") + p.values[i].first + "=" + number(p.values[i].second, "%.6g");
+        if (!p.blamed.empty()) text += "\t" + blamedText(p.blamed);
         text += "\n";
     }
     if (mkcontract::writeFile(path, text)) return true;
@@ -221,7 +250,7 @@ bool keepResults(const std::string& folder, const BuildRecord& build, const std:
         auto it = std::find_if(b.perf.begin(), b.perf.end(), [&](const PerfRecord& p) { return p.id == r.id && p.pc == r.perf.pc; });
         if (it == b.perf.end()) it = b.perf.insert(it, PerfRecord{});
         const bool accepted = it->accepted && it->settings == r.perfSettings && r.state != TestState::Failed;
-        *it = {oneLine(r.id), r.perf.pc, r.perfSettings, date, r.perf.values, r.state == TestState::Failed, accepted};
+        *it = {oneLine(r.id), r.perf.pc, r.perfSettings, date, r.perf.values, r.state == TestState::Failed, accepted, r.perf.blamed};
     }
     if (!writeBuild(path, b, error)) return false;
     if (keep == 0) return true;
@@ -390,6 +419,18 @@ std::string chart(const PerfSeries& series, const PerfMetric& m, const PerfTest&
     return out + "<path class=\"line\" d=\"" + line + "\"/>" + marks + "</svg></figure>\n";
 }
 
+// Of the newest build of a series: which parts of the game its hitches went into
+std::string blamedTable(const PerfSeries& series) {
+    const PerfRecord& last = *series.points.back().perf;
+    if (last.blamed.empty()) return {};
+    std::string out = "<p>Hitches of " + html(series.points.back().build->label()) + " (all its runs), by what took the time</p>\n<div class=\"wide\"><table class=\"list\"><tr><th>Part of the game</th><th>Hitches</th>"
+                      "<th>In the worst</th><th>A normal frame</th><th>That frame</th></tr>\n";
+    for (const HitchSystem& s : last.blamed)
+        out += "<tr><th>" + html(s.name.empty() ? "outside the timed parts" : s.name) + "</th><td>" + std::to_string(s.count) + "</td><td>" + number(s.ms, "%.1f") + " ms</td><td>" + number(s.usual, "%.1f") +
+               " ms</td><td>" + number(s.frame, "%.0f") + " ms at " + number(s.at, "%.1f") + " s</td></tr>\n";
+    return out + "</table></div>\n";
+}
+
 std::string charts(const std::vector<BuildRecord>& builds, const std::vector<PerfTest>& tests) {
     std::string out;
     for (const PerfSeries& s : perfSeries(builds)) {
@@ -407,7 +448,7 @@ std::string charts(const std::vector<BuildRecord>& builds, const std::vector<Per
                 if (const double* v = perfValue(s.points[i].perf->values, m.key); s.has(m)) rows += "<td>" + (v ? html(perfText(m, *v)) : std::string()) + "</td>";
             rows += "</tr>\n";
         }
-        out += "</div>\n<details><summary>All numbers</summary><div class=\"wide\"><table class=\"list\"><tr><th>Build</th>" + head + "</tr>\n" + rows + "</table></div></details>\n";
+        out += "</div>\n" + blamedTable(s) + "<details><summary>All numbers</summary><div class=\"wide\"><table class=\"list\"><tr><th>Build</th>" + head + "</tr>\n" + rows + "</table></div></details>\n";
     }
     return out.empty() ? out : "<h2>Performance</h2>\n<p class=\"dim\">One point per build, the newest on the right. A cross failed, a dashed line is the budget. Point at one for its build.</p>\n" + out;
 }

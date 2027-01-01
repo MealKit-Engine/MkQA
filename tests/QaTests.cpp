@@ -826,6 +826,21 @@ void testPerformance(const fs::path& root) {
     CHECK(!acceptPerf(folder, "performance none", error));
     const std::string page = htmlReport("Game", builds);
     CHECK(page.find("<svg") != std::string::npos && page.find("Frame time") != std::string::npos);
+    CHECK(page.find("Part of the game") == std::string::npos && builds[2].perf[0].blamed.empty()); // results without hitch systems, as older ones are
+
+    // Where the hitches went is kept with the numbers
+    BuildRecord b = buildOf("version 0.4, commit c6ea04d, simulation 73c907401a03a143, clang-x64", "");
+    b.id = "0.4", b.first = "2026-01-04 10:00";
+    TestResult r;
+    r.id = "performance arena", r.state = TestState::Passed, r.runs = 1, r.perf.pc = "PC", r.perfSettings = "s", r.perf.values = {{"frame", 8.0}, {"hitches", 3.0}};
+    r.perf.blamed = {{"enemy brain|paths", 2, 31.5f, 0.25f, 48.0f, 3.25f}, {"", 1, 20.0f, 1.0f, 30.0f, 5.0f}};
+    CHECK(keepResults(folder, b, {r}, 0, error));
+    builds = readResults(folder);
+    const std::vector<HitchSystem>& back = builds.back().perf.at(0).blamed;
+    CHECK(back.size() == 2 && back[0].name == "enemy brain paths" && back[0].count == 2 && back[0].ms == 31.5f && back[0].usual == 0.25f && back[0].frame == 48.0f && back[0].at == 3.25f && back[1].name.empty() && back[1].count == 1);
+    CHECK(*perfValue(builds.back().perf[0].values, "hitches") == 3.0);
+    const std::string with = htmlReport("Game", builds);
+    CHECK(with.find("enemy brain paths") != std::string::npos && with.find("outside the timed parts") != std::string::npos);
 }
 
 void testPictures(const fs::path& root) {
@@ -1267,6 +1282,21 @@ void testFrames() {
     CHECK(frames.size() == 5);
     CHECK(hitches(frames).size() == 1 && hitches(frames)[0] == 2);
     CHECK(hitches(parseFrames("2\n2\n5\n2\n")).empty()); // twice as long, but too short to notice
+
+    // Which part of the game a hitch went into: against what that part takes in a normal frame
+    const std::vector<float> slowOnes = parseFrames("10\n10\n50\n10\n10\n40\n10\n");
+    const ZoneFrames zones = parseZones("render\tmy system\n6\t1\n6\t1\n7\t40\n6\t1\n6\n6\t1\n6\t1\n"); // a short line: a part that hadn't run
+    CHECK(zones.names.size() == 2 && zones.names[1] == "my system" && zones.frames.size() == 7 && zones.frames[4][1] == 0.0f);
+    const std::vector<HitchBlame> blames = blameHitches(slowOnes, zones);
+    CHECK(blames.size() == 2 && blames[0].frame == 2 && blames[0].name == "my system" && blames[0].ms == 40.0f && blames[0].usual == 1.0f);
+    CHECK(blames.size() == 2 && blames[1].name.empty() && blames[1].ms == 33.0f && blames[1].usual == 3.0f); // nothing timed took more
+    std::vector<HitchSystem> systems = hitchSystems(slowOnes, blames);
+    CHECK(systems.size() == 2 && systems[0].name == "my system" && systems[0].count == 1 && systems[0].frame == 50.0f && systems[0].at > 0.019f && systems[0].at < 0.021f);
+    addHitchSystems(systems, {{"my system", 2, 60.0f, 1.0f, 70.0f, 3.0f}}); // of another run: the counts add up, the worst one stays
+    CHECK(systems[0].count == 3 && systems[0].ms == 60.0f && systems[0].frame == 70.0f);
+    CHECK(hitchText(systems[0]) == "my system: 60.0 ms (a normal frame: 1.0 ms), in 3 hitch(es), the worst frame 70 ms at 3.0 s");
+    CHECK(hitchText(systems[1]).rfind("outside the timed parts: 33.0 ms", 0) == 0);
+    CHECK(blameHitches(slowOnes, parseZones("")).empty() && blameHitches(slowOnes, parseZones("render\n1\n")).empty()); // an older engine, another run's file
 }
 
 void testCoverage() {

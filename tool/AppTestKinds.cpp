@@ -94,6 +94,41 @@ void drawChart(const PerfSeries& series, const PerfMetric& m, const PerfTest& te
     ImGui::EndGroup();
 }
 
+// Which parts of the game the hitches of a test's runs went into
+void drawBlamed(const PerfRecord& record) {
+    const double* count = perfValue(record.values, "hitches");
+    if (record.blamed.empty()) {
+        if (count && *count > 0.0) {
+            ImGui::Spacing();
+            ImGui::TextWrapped("%s", tr("The game doesn't say which part took the time: build it with a newer engine."));
+        }
+        return;
+    }
+    form::section(tr("What took the time in the hitches of all runs"));
+    if (ImGui::BeginTable("##blamed", 5, ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_SizingStretchProp)) {
+        ImGui::TableSetupColumn(tr("Part of the game"), 0, 2.4f);
+        ImGui::TableSetupColumn(tr("Hitches"), 0, 0.9f);
+        ImGui::TableSetupColumn(tr("In the worst"), 0, 1.2f);
+        ImGui::TableSetupColumn(tr("A normal frame"), 0, 1.2f);
+        ImGui::TableSetupColumn(tr("That frame"), 0, 1.6f);
+        ImGui::TableHeadersRow();
+        for (const HitchSystem& s : record.blamed) {
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::TextWrapped("%s", s.name.empty() ? tr("Not in a timed part") : s.name.c_str());
+            ImGui::TableNextColumn();
+            ImGui::Text("%u", s.count);
+            ImGui::TableNextColumn();
+            ImGui::TextColored(mkkit::danger(), "%.1f ms", static_cast<double>(s.ms));
+            ImGui::TableNextColumn();
+            ImGui::Text("%.1f ms", static_cast<double>(s.usual));
+            ImGui::TableNextColumn();
+            ImGui::TextWrapped("%s", trf("%.0f ms at %.1f s", static_cast<double>(s.frame), static_cast<double>(s.at)).c_str());
+        }
+        ImGui::EndTable();
+    }
+}
+
 long long changedAt(const std::string& file) {
     std::error_code ec;
     const auto t = std::filesystem::last_write_time(mkcontract::pathOf(file), ec);
@@ -127,6 +162,9 @@ void App::drawFrames(const std::string& run) {
         std::string text;
         mkcontract::readFile(path, text);
         m_framesKey = key, m_frames = parseFrames(text), m_hitches = hitches(m_frames);
+        std::string zones; // beside it, from engine module game 0.2.115 on
+        mkcontract::readFile(path.substr(0, path.size() - 6) + "zones", zones);
+        m_blames = blameHitches(m_frames, parseZones(zones));
     }
     if (m_frames.empty()) return;
     form::section(tr("Every frame of the last run"));
@@ -146,7 +184,14 @@ void App::drawFrames(const std::string& run) {
     if (ImGui::IsItemHovered()) {
         const float at = (ImGui::GetMousePos().x - ImGui::GetItemRectMin().x) / std::max(1.0f, width);
         const size_t bar = std::min(bars - 1, static_cast<size_t>(std::max(0.0f, at) * static_cast<float>(bars)));
-        ImGui::SetTooltip("%.1f ms", static_cast<double>(shown[bar]));
+        // The longest hitch among the frames the bar stands for says what it was
+        const HitchBlame* blame = nullptr;
+        for (const HitchBlame& b : m_blames)
+            if (b.frame * bars / m_frames.size() == bar && (!blame || m_frames[b.frame] > m_frames[blame->frame])) blame = &b;
+        if (blame)
+            ImGui::SetTooltip("%.1f ms\n%s: %.1f ms\n%s: %.1f ms", static_cast<double>(shown[bar]), blame->name.empty() ? tr("Not in a timed part") : blame->name.c_str(), static_cast<double>(blame->ms),
+                              tr("A normal frame"), static_cast<double>(blame->usual));
+        else ImGui::SetTooltip("%.1f ms", static_cast<double>(shown[bar]));
     }
 }
 
@@ -214,6 +259,7 @@ void App::drawPerformance(const TestItem& item) {
         }
         ImGui::EndTable();
     }
+    if (last) drawBlamed(*last);
     drawFrames(item.name);
     ImGui::TextDisabled("%s", test->slower > 0.0 ? trf("Fails over a budget, or when %d%% more than usual on the same PC", static_cast<int>(std::lround(test->slower))).c_str() : tr("Fails over a budget"));
 

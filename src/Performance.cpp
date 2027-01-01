@@ -223,6 +223,104 @@ std::vector<size_t> hitches(const std::vector<float>& frames) {
     return out;
 }
 
+ZoneFrames parseZones(const std::string& text) {
+    ZoneFrames out;
+    size_t at = 0;
+    const auto line = [&](std::string& into) {
+        if (at >= text.size()) return false;
+        const size_t end = std::min(text.find('\n', at), text.size());
+        into = text.substr(at, end - at);
+        if (!into.empty() && into.back() == '\r') into.pop_back();
+        at = end + 1;
+        return true;
+    };
+    std::string one;
+    if (!line(one) || one.empty()) return out;
+    for (size_t from = 0; from <= one.size();) {
+        const size_t end = std::min(one.find('\t', from), one.size());
+        out.names.push_back(one.substr(from, end - from));
+        from = end + 1;
+    }
+    while (line(one)) {
+        std::vector<float> values = parseFrames(one); // numbers with white space between them, too
+        values.resize(out.names.size(), 0.0f);        // a part that hadn't run yet
+        out.frames.push_back(std::move(values));
+    }
+    return out;
+}
+
+namespace {
+float median(std::vector<float>& values) {
+    if (values.empty()) return 0.0f;
+    std::nth_element(values.begin(), values.begin() + static_cast<std::ptrdiff_t>(values.size() / 2), values.end());
+    return values[values.size() / 2];
+}
+} // namespace
+
+std::vector<HitchBlame> blameHitches(const std::vector<float>& frames, const ZoneFrames& zones) {
+    std::vector<HitchBlame> out;
+    const std::vector<size_t> slow = hitches(frames);
+    if (slow.empty() || zones.names.empty() || zones.frames.size() != frames.size()) return out;
+    // A column per part, and one more for what no part took
+    const size_t count = zones.names.size();
+    std::vector<float> column(frames.size()), usual(count + 1);
+    const auto value = [&](size_t frame, size_t part) {
+        if (part < count) return zones.frames[frame][part];
+        float timed = 0.0f;
+        for (const float v : zones.frames[frame]) timed += v;
+        return std::max(0.0f, frames[frame] - timed);
+    };
+    for (size_t part = 0; part <= count; ++part) {
+        for (size_t i = 0; i < frames.size(); ++i) column[i] = value(i, part);
+        usual[part] = median(column);
+    }
+    for (const size_t frame : slow) {
+        size_t worst = 0;
+        for (size_t part = 1; part <= count; ++part)
+            if (value(frame, part) - usual[part] > value(frame, worst) - usual[worst]) worst = part;
+        out.push_back({frame, worst < count ? zones.names[worst] : std::string(), value(frame, worst), usual[worst]});
+    }
+    return out;
+}
+
+namespace {
+void worstFirst(std::vector<HitchSystem>& all) {
+    std::stable_sort(all.begin(), all.end(), [](const HitchSystem& a, const HitchSystem& b) { return a.ms - a.usual > b.ms - b.usual; });
+}
+} // namespace
+
+void addHitchSystems(std::vector<HitchSystem>& to, const std::vector<HitchSystem>& more) {
+    for (const HitchSystem& m : more) {
+        const auto it = std::find_if(to.begin(), to.end(), [&](const HitchSystem& s) { return s.name == m.name; });
+        if (it == to.end()) {
+            to.push_back(m);
+            continue;
+        }
+        const unsigned count = it->count + m.count;
+        if (m.ms - m.usual > it->ms - it->usual) *it = m;
+        it->count = count;
+    }
+    worstFirst(to);
+}
+
+std::vector<HitchSystem> hitchSystems(const std::vector<float>& frames, const std::vector<HitchBlame>& blames) {
+    std::vector<HitchSystem> out;
+    double seconds = 0.0;
+    size_t next = 0;
+    for (const HitchBlame& b : blames) {
+        for (; next < b.frame && next < frames.size(); ++next) seconds += frames[next] / 1000.0;
+        addHitchSystems(out, {{b.name, 1, b.ms, b.usual, frames[b.frame], static_cast<float>(seconds)}});
+    }
+    return out;
+}
+
+std::string hitchText(const HitchSystem& s) {
+    char rest[160];
+    std::snprintf(rest, sizeof(rest), ": %.1f ms (a normal frame: %.1f ms), in %u hitch(es), the worst frame %.0f ms at %.1f s", static_cast<double>(s.ms), static_cast<double>(s.usual), s.count,
+                  static_cast<double>(s.frame), static_cast<double>(s.at));
+    return (s.name.empty() ? std::string("outside the timed parts") : s.name) + rest;
+}
+
 bool parsePerfRun(const std::string& output, const std::string& report, PerfRun& out) {
     out = {};
     size_t at = output.rfind("\nBENCHMARK ");

@@ -335,6 +335,7 @@ private:
     std::string m_framesKey;           // the frame times file read, and when it was written
     std::vector<float> m_frames;
     std::vector<size_t> m_hitches;
+    std::vector<HitchBlame> m_blames; // what took the time in each of them
     Coverage m_coverage;
     bool m_coverageRead = false;
     std::string m_coverageOutput;
