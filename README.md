@@ -1,6 +1,6 @@
 # MkQA
 
-A QA tool for games made with the [MealKit engine](https://github.com/MealKit-Engine/MealKit). It shows a game's bug reports, crash reports and replays in one list and opens any of them in MkEditor, which plays the recording and pauses where the report was made. It keeps what a team decides about them, runs and edits the project's tests, turns a report into a test, and shows what broke since the last build. Performance tests watch how fast the game is, picture tests what it looks like, and the dumps of a multiplayer desync are compared here.
+A QA tool for games made with the [MealKit Engine](https://github.com/MealKit-Engine/MealKit). It shows a game's bug reports, crash reports and replays in one list and opens any of them in MkEditor, which plays the recording and pauses where the report was made. It keeps what a team decides about them, runs and edits the project's tests, turns a report into a test, and shows what broke since the last build. Performance tests watch how fast the game is, picture tests what it looks like, and the dumps of a multiplayer desync are compared here.
 
 > **Beta (v0.x).** MealKit is under active development: APIs and file formats may change between versions, and projects are moved forward with the upgrade tool. Feedback and bug reports are welcome.
 
