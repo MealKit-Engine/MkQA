@@ -105,6 +105,10 @@ private:
     void openInEditor(const Report& report, uint32_t tick = 0); // of a desync: the recording of its match
     const Report* playable(const Report& report) const; // the report whose recording that is, nullptr when there is none
     void drawOpenAtTick(const Report& report);
+    void startEditor(const std::string& recording, uint32_t tick, const std::string& name); // plays it there, paused at the tick
+    // A failed scenario, in the editor at the tick of its failing check. A test the bot plays is run once more first, to record it
+    void openTestAtTick(const TestItem& item, uint32_t tick);
+    void takeRecording();
     void drawDesync(const Report& report);
     void openDump(const Report& report);
     void share(const Report& report);
@@ -253,6 +257,11 @@ private:
         std::vector<std::string> undo, redo;
         ScenarioCheck added;    // the row for a new check
     } m_scenario;
+    struct Recorded {
+        std::string project, file, name; // file "": the run left no recording
+        uint32_t tick = 0;
+    };
+    std::future<Recorded> m_recording;
     struct Fields : StateFields {
         std::string key; // game, seed, scene, recording and tick they are of
     } m_fields;

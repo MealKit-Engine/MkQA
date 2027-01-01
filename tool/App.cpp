@@ -350,6 +350,7 @@ void App::frame(double dt) {
     else finishLoading(); // a --frames run shows the whole list at once
     pollRuns();
     pollJob();
+    takeRecording();
     checkBuild(dt);
     if (languageOverride.empty()) mkkit::followLanguage(); // MkManager or another Mk tool changed the suite language
     m_shell.frame([this](const char* query, const mkkit::Palette::Add& add) { paletteItems(query, add); });

@@ -104,6 +104,31 @@ std::vector<uint32_t> wholeNumbers(const std::string& text) {
     return out;
 }
 
+// What the engine says about a check that failed: "<file>:3 tick 300 playerCount == 2 (got 1)", "line 3 tick ..." from the history
+struct FailedCheck {
+    size_t line = 0; // in the file, from 1
+    uint32_t tick = 0;
+    std::string got, message;
+};
+
+std::vector<FailedCheck> failedChecks(const TestResult& r) {
+    std::vector<FailedCheck> out;
+    if (r.state != TestState::Failed && r.state != TestState::Flaky) return out;
+    for (const std::string& m : r.failures) {
+        const size_t at = m.find(" tick ");
+        if (at == std::string::npos) continue;
+        size_t from = at;
+        while (from > 0 && m[from - 1] >= '0' && m[from - 1] <= '9') --from;
+        FailedCheck f;
+        f.line = std::strtoul(m.c_str() + from, nullptr, 10);
+        f.tick = static_cast<uint32_t>(std::strtoul(m.c_str() + at + 6, nullptr, 10));
+        if (const size_t got = m.rfind("(got "); got != std::string::npos && m.back() == ')') f.got = m.substr(got + 5, m.size() - got - 6);
+        f.message = m;
+        if (f.line) out.push_back(std::move(f));
+    }
+    return out;
+}
+
 } // namespace
 
 const char* testKindLabel(TestKind kind) {
@@ -327,6 +352,40 @@ void App::runBuilt(const std::vector<TestItem>& items) {
 
 void App::runSelected() {
     if (const TestItem* item = selectedTest()) run({*item});
+}
+
+void App::openTestAtTick(const TestItem& item, uint32_t tick) {
+    if (editorExe(m_project.engine).empty()) return startEditor({}, tick, item.id); // says what is missing
+    std::string error;
+    const std::string file = scenarioToRun(item, workFolder(m_project), error);
+    if (file.empty()) return setStatus(trf("Cannot open %s: %s", item.id.c_str(), error.c_str()), true);
+    std::string text;
+    mkcontract::readFile(file, text);
+    if (const std::string inputs = ScenarioDoc::parse(text).value("inputs"); !inputs.empty())
+        return startEditor(mkcontract::joinPath(folderOf(file), inputs), tick, item.id);
+    const std::string headless = headlessExe(m_project);
+    if (needBuild(headless)) return;
+    std::string name = item.id;
+    for (char& c : name)
+        if (std::string("<>:\"/\\|?* []=,").find(c) != std::string::npos) c = '_';
+    const std::string recording = mkcontract::joinPath(workFolder(m_project), name + ".rec");
+    std::error_code ec;
+    std::filesystem::create_directories(mkcontract::pathOf(workFolder(m_project)), ec);
+    std::filesystem::remove(mkcontract::pathOf(recording), ec);
+    std::vector<std::string> args = scenarioArgs(headless, file, false);
+    args.insert(args.end(), {"--record-inputs", recording});
+    m_recording = std::async(std::launch::async, [args, recording, tick, id = item.id, project = m_project.directory] {
+        mkkit::runProgram(args, {.stop = mkkit::StopMode::Kill, .timeoutSeconds = kScenarioTimeout, .stopRequested = {}, .progress = {}, .readProgress = {}, .commit = {}, .environment = {}});
+        return Recorded{project, mkcontract::pathExists(recording) ? recording : std::string(), id, tick};
+    });
+}
+
+void App::takeRecording() {
+    if (!isReady(m_recording)) return;
+    const Recorded done = m_recording.get();
+    if (done.project != m_project.directory) return;
+    if (done.file.empty()) setStatus(trf("The run of %s left no recording", done.name.c_str()), true);
+    else startEditor(done.file, done.tick, done.name);
 }
 
 void App::updateExpected(const std::string& file) {
@@ -776,10 +835,10 @@ void App::drawChecks(const TestItem& item) {
         ImGui::TableSetupColumn(tr("Value"), 0, 2.0f);
         ImGui::TableSetupColumn("##delete", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFrameHeight());
         ImGui::TableHeadersRow();
-        const auto row = [&](ScenarioCheck& c) {
+        const auto row = [&](ScenarioCheck& c, const std::string& got = {}) { // got: what a failing check found
             bool changed = false;
-            const auto cell = [&](const char* id, std::string& value, const char* hint) {
-                ImGui::SetNextItemWidth(-FLT_MIN);
+            const auto cell = [&](const char* id, std::string& value, const char* hint, float beside = 0.0f) {
+                ImGui::SetNextItemWidth(beside > 0.0f ? -beside - ImGui::GetStyle().ItemInnerSpacing.x : -FLT_MIN);
                 if (const auto [edited, text] = field(id, value, hint); edited) value = mkcontract::trim(text), changed = true;
             };
             ImGui::TableNextRow();
@@ -798,14 +857,30 @@ void App::drawChecks(const TestItem& item) {
                 ImGui::EndCombo();
             }
             ImGui::TableNextColumn();
-            cell("##value", c.value, "0");
+            const std::string had = got.empty() ? std::string() : trf("got %s", got.c_str());
+            cell("##value", c.value, "0", had.empty() ? 0.0f : ImGui::CalcTextSize(had.c_str()).x);
+            if (!had.empty()) {
+                ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextColored(mkkit::danger(), "%s", had.c_str());
+            }
             ImGui::TableNextColumn();
             return changed;
         };
+        std::vector<FailedCheck> failed;
+        if (const auto it = m_results.find(item.id); it != m_results.end()) failed = failedChecks(it->second);
         for (const ScenarioDoc::Check& check : doc.checks()) {
             ImGui::PushID(static_cast<int>(check.line));
             ScenarioCheck c = check.check;
-            if (row(c)) {
+            // The failing check is marked, with what the game had instead. Not when the line says something else by now
+            const auto f = std::find_if(failed.begin(), failed.end(), [&](const FailedCheck& x) { return x.line == check.line + 1 && x.message.find(" " + check.check.path + " ") != std::string::npos; });
+            const bool edited = row(c, f == failed.end() ? std::string() : f->got);
+            if (f != failed.end()) {
+                ImVec4 red = mkkit::danger();
+                red.w = 0.22f;
+                ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg0, ImGui::GetColorU32(red));
+            }
+            if (edited) {
                 if (const std::string problem = checkProblem(c); problem.empty()) editScenario([&](ScenarioDoc& d) { d.setCheck(check.line, c); });
                 else setStatus(trf("Not saved: %s", problem.c_str()), true);
             }
@@ -919,6 +994,21 @@ void App::drawTestDetail() {
         if (iconButton(kIconFolderOpen, tr("Show File"), tr("Opens the folder that holds the file"))) SDL_OpenURL(("file:///" + folderOf(file)).c_str());
     }
     drawMute(r);
+    if (selected && item.kind == TestKind::Scenario && m_opensAtTick) {
+        if (const std::vector<FailedCheck> failed = failedChecks(r); !failed.empty()) {
+            const uint32_t tick = std::min_element(failed.begin(), failed.end(), [](const FailedCheck& a, const FailedCheck& b) { return a.tick < b.tick; })->tick;
+            ImGui::BeginDisabled(m_recording.valid());
+            if (mkkit::actionButton(kIconLaunch, trf("Open at Tick %u", tick).c_str(), {.primary = true, .iconFont = iconFont, .tooltip = tr("The editor plays this test up to the first failing check and pauses there")}))
+                openTestAtTick(item, std::max<uint32_t>(1, tick));
+            ImGui::EndDisabled();
+            if (m_recording.valid()) {
+                ImGui::SameLine();
+                mkkit::spinner();
+                ImGui::SameLine();
+                ImGui::TextDisabled("%s", tr("Recording the run..."));
+            }
+        }
+    }
     if (selected && r.state == TestState::Failed && item.kind != TestKind::Performance && buildRoot(m_project) == m_project.directory) {
         ImGui::BeginDisabled(m_job.running());
         if (mkkit::actionButton(kIconHistory, tr("Find the Change"), {.iconFont = iconFont, .tooltip = tr("Builds earlier commits in a copy of the repository and runs this test on them, to name the commit that broke it. Takes a few builds")}))
