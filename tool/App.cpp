@@ -301,6 +301,7 @@ bool App::useProject(const std::string& directory) {
     select(-1);
     refresh();
     m_results.clear();
+    m_kept.clear();
     m_others.clear();
     m_finished.clear();
     m_updating.clear();

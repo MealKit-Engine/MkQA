@@ -169,6 +169,20 @@ void App::refreshHistory() {
     for (size_t i = 0; i < m_builds.size(); ++i)
         if (!id.empty() && m_builds[i].id == id) newest = i;
     for (TestChange& c : compareBuilds(m_builds, newest)) m_changes[c.id] = std::move(c);
+    // The list keeps the last outcome of each test over a restart: the latest one of this system's builds
+    for (const TestItem& item : m_items) {
+        if (m_results.count(item.id) && !m_kept.count(item.id)) continue; // run in this session
+        const BuildRecord* build = nullptr;
+        const TestRecord* record = nullptr;
+        for (const BuildRecord& b : m_builds)
+            if (const TestRecord* t = b.find(item.id); t && b.system == m_builds[newest].system && (!record || t->date > record->date)) build = &b, record = t;
+        if (!record) continue;
+        TestResult r;
+        r.id = item.id, r.file = item.file, r.state = record->state, r.seconds = record->seconds, r.runs = record->runs, r.failedRuns = record->failedRuns;
+        if (!record->message.empty()) r.failures = {record->message};
+        m_results[item.id] = std::move(r);
+        m_kept[item.id] = {build->label(), record->date, !id.empty() && build->id != id};
+    }
 }
 
 bool App::needBuild(const std::string& exe) {
@@ -305,6 +319,7 @@ void App::runBuilt(const std::vector<TestItem>& items) {
         }
         TestResult& r = m_results[item.id];
         r = {};
+        m_kept.erase(item.id);
         r.id = item.id, r.file = item.file, r.state = TestState::Failed, r.failures = {error};
     }
     startTasks(std::move(tasks));
@@ -366,6 +381,7 @@ void App::pollRuns() {
         if (std::none_of(m_items.begin(), m_items.end(), [&](const TestItem& i) { return i.id == id; }) && std::find(m_others.begin(), m_others.end(), id) == m_others.end())
             m_others.push_back(id);
         m_results[id] = std::move(r);
+        m_kept.erase(id);
     }
     // One that is in the list by now (a report that was just saved as a scenario)
     std::erase_if(m_others, [this](const std::string& id) { return std::any_of(m_items.begin(), m_items.end(), [&](const TestItem& i) { return i.id == id; }); });
@@ -398,7 +414,7 @@ void App::checkBuild(double dt) {
 }
 
 bool App::hasResults() const {
-    return m_runner.left() == 0 && std::any_of(m_results.begin(), m_results.end(), [](const auto& r) { return r.second.ended(); });
+    return m_runner.left() == 0 && std::any_of(m_results.begin(), m_results.end(), [this](const auto& r) { return r.second.ended() && !m_kept.count(r.first); });
 }
 
 void App::exportResults() { m_saveResults.saveFile(window, {{"JUnit XML", "xml"}}, mkcontract::joinPath(m_project.directory, "test-results.xml")); }
@@ -412,7 +428,7 @@ void App::writeResults(std::string path) {
         const auto it = m_results.find(id);
         TestResult none;
         none.id = id;
-        cases.push_back(testCase(it == m_results.end() ? none : it->second)); // one that didn't run is in the file as skipped
+        cases.push_back(testCase(it == m_results.end() || m_kept.count(id) ? none : it->second)); // one that didn't run is in the file as skipped
     };
     for (const TestItem& i : m_items) add(i.id);
     for (const std::string& id : m_others) add(id);
@@ -554,6 +570,7 @@ void App::drawTests() {
         std::string detail = about;
         const auto add = [&](const std::string& s) { detail += (detail.empty() ? "" : ", ") + s; };
         if (it != m_results.end() && it->second.runs > 1) add(trf("%u of %u runs failed", it->second.failedRuns, it->second.runs));
+        if (const auto kept = m_kept.find(id); kept != m_kept.end() && (kept->second.older || !m_changedSource.empty())) add(tr("older build"));
         if (const auto change = m_changes.find(id); change != m_changes.end() && state != TestState::Running) {
             const TestChange& c = change->second;
             if (c.kind == TestChange::Kind::Broke && !c.since.empty()) add(trf("broke after %s", c.since.c_str()));
@@ -864,6 +881,11 @@ void App::drawTestDetail() {
     if (r.runs > 1) {
         ImGui::SameLine();
         ImGui::TextDisabled("%s", trf("%u of %u runs failed", r.failedRuns, r.runs).c_str());
+    }
+    if (const auto kept = m_kept.find(m_testSelected); kept != m_kept.end()) {
+        const bool older = kept->second.older || !m_changedSource.empty();
+        const std::string when = trf("From the run of %s, build %s", kept->second.date.c_str(), kept->second.build.c_str());
+        ImGui::TextDisabled("%s", older ? (when + " (" + tr("older build") + ")").c_str() : when.c_str());
     }
     const TestItem item = selected ? *selected : TestItem{};
     if (selected) {

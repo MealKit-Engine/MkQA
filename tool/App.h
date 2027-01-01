@@ -230,6 +230,11 @@ private:
     std::string m_itemsKey;                          // files and times m_items was read from
     std::map<std::string, TestResult> m_results;     // by id
     std::vector<std::string> m_others;               // ids of m_results that aren't scenarios: random input, mp_test
+    struct Kept {
+        std::string build, date;
+        bool older = false; // of another build than the one that is built now
+    };
+    std::map<std::string, Kept> m_kept; // results in m_results that come from the build history, not from a run of this session
     std::string m_testSelected;                      // an id, or ""
     std::string m_testFilter;                        // "", "suite <name>" or "tag <name>"
     char m_testSearch[128] = {};
