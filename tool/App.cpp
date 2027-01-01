@@ -93,7 +93,7 @@ void App::buildCommands(const std::string& userDir) {
     };
     const auto list = [this] { return m_listFocused; };
     using namespace mkkit::keys;
-    m_shell.help = {.page = "manual/game_code.html", .section = "tests-in-mkqa",
+    m_shell.help = {.page = "manual/qa.html", .section = {},
                     .panels = {{"Reports", "manual/multiplayer.html#reports-as-a-team"}, {"Detail", "manual/multiplayer.html#reports-as-a-team"}},
                     .about = "MkQA " MKQA_VERSION};
     m_shell.setup(&tr, userDir, iconFont, {
