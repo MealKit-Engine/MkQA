@@ -38,7 +38,70 @@
 #include <cstring>
 #include "kAppIconPng.h" // the app icon PNG (CMakeLists.txt mkkit_embed_file)
 
+namespace {
+
+// --help. Windows: these are programs without a console, and SDL_Log reaches the one they were started from
+const char* const kHelp = R"HELP(Usage: MkQA [options]
+
+Window:
+  --project <folder>      open this MealKit project
+  --file <file>           a recording or report .zip;  --select <report or test name>
+  --tests                 start on the Tests panel
+  --lang <code>           language of this run (en, ko, ...)
+  --theme <name>          dark, light, contrast or system
+  --ui-scale <percent>    size of text and controls;  --text-size <percent>
+  --size <w>x<h>          window size
+  --command <name>        run a command once the window is up (may repeat)
+  --palette <text>        open the command palette with this text
+  --frames <n>            quit after n frames;  --capture <png> saves the last one
+  --click <x>,<y>, --press <key>   with --frames: input for screen checks
+  --version               print the version
+  --help, -h              print this
+
+Without a window (with --project <folder>):
+  --list [--file <file>]  the game's reports and replays
+  --show <report> [--files <folder>]   one report; --files also takes its screenshot, log and replay
+  --issue <report>        title, text and address for a GitHub issue
+  --open <report> [--tick <n|2.5s>]    the editor plays its recording to there and pauses
+  --make-scenario <report>             a test from a report's recording
+  --fields [--file tests/<name>.scenario] [--scene <file>] [--seed <n>] [--tick <n|2.5s>]
+  --check [--tool-path <folder>], --check-all          every file of the project
+  --write <name>.scenario --from <text file> [--base <text file>] [--dry-run]
+  --undo-write <name>.scenario [--dry-run], --check-files, --check-file <name>.scenario
+
+  --run-tests             tests/*.scenario; exit code 1 on a failure
+     which: --test <part of a name>,...  --tag <tag,-tag>  --suite <name>
+     also:  --performance  --pictures  --saves  --screens
+            --mp-test [--clients 1,3] [--lag 0,80] [--jitter 0,20] [--loss 0,2] [--ticks <n>]
+            --random <runs> [--seed <n>] [--players <n>] [--ticks <n>] [--scene <file>]
+     how:   --jobs <n>  --retry <n>  --fail-on-flaky  --repeat <n>  --soak <10m>  --timeout <s>
+            --shard <i/n>  --coverage  --memory-check  --build
+     results: --junit <file.xml>  --html <file>  --results <folder> | --no-results  --notify <url>
+  --schedule <hh:mm> [options of --run-tests], --unschedule   run them every day
+  --approve <picture test>,...|all     --accept-performance <test>,...
+  --history [--results <folder>] [--html <file>]
+  --mute <test> [--why <text>] [--until <date>], --unmute <test>
+  --bisect <test> --good <commit> --bad <commit>
+  --health, --engine      health of the tests; engine commits
+)HELP";
+
+bool printedHelp(int argc, char** argv) {
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--help") != 0 && std::strcmp(argv[i], "-h") != 0) continue;
+#ifdef _WIN32
+        SDL_Log("%s", kHelp);
+#else
+        std::fputs(kHelp, stdout);
+#endif
+        return true;
+    }
+    return false;
+}
+
+} // namespace
+
 int main(int argc, char** argv) {
+    if (printedHelp(argc, argv)) return 0;
     mkqa::tool::Cli cli;
     SDL_setenv_unsafe("NO_COLOR", "1", 0); // PowerShell's errors go into the build log and reports: no color codes
     mkkit::CommonArgs common; // --frames, --capture, --lang, --select (mkkit/AppFrame.h)
