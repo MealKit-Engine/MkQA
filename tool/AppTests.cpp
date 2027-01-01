@@ -212,7 +212,14 @@ void App::refreshHistory() {
 
 bool App::needBuild(const std::string& exe) {
     if (!exe.empty()) return false;
-    setStatus(trf("Build the game first (build.bat in %s): no executables in build\\<os>\\Release\\bin", buildRoot(m_project).c_str()), true);
+#if defined(_WIN32)
+    const char* folder = "build\\windows\\Release\\bin";
+#elif defined(__APPLE__)
+    const char* folder = "build/macos/Release/bin";
+#else
+    const char* folder = "build/linux/Release/bin";
+#endif
+    setStatus(trf("Build the game first ([Build the Game] under Tests): nothing in %s", mkcontract::joinPath(buildRoot(m_project), folder).c_str()), true);
     return true;
 }
 
@@ -252,7 +259,17 @@ void App::startBuild(std::vector<TestItem> then) {
     }
     m_afterBuild = std::move(then);
     m_jobProject = m_project.directory;
-    m_job.start({.label = tr("Building the game"), .args = args, .stop = mkkit::StopMode::Kill, .timeoutSeconds = 0, .key = "build", .after = {}, .quiet = false, .readProgress = {}});
+    auto log = std::make_shared<BuildLog>();
+    m_buildLog = log;
+    const auto read = [log](const std::string& line, mkkit::JobProgress&) {
+        constexpr size_t kMost = 256 * 1024; // the end is what says what went wrong
+        const std::lock_guard<std::mutex> lock(log->mutex);
+        log->text += line + "\n";
+        if (log->text.size() > kMost) log->text.erase(0, log->text.find('\n', log->text.size() - kMost) + 1);
+        if (!line.empty()) log->last = line;
+        return false; // it stays in the job's output too
+    };
+    m_job.start({.label = tr("Building the game"), .args = args, .stop = mkkit::StopMode::Kill, .timeoutSeconds = 0, .key = "build", .after = {}, .quiet = false, .readProgress = read});
 }
 
 void App::startBisect(const std::string& test, bool engine) {
@@ -317,17 +334,74 @@ void App::pollJob() {
     }
     m_sinceBuildCheck = 1e9;
     if (!ok) {
-        if (!m_job.stopped()) setStatus(trf("The build failed:\n%s", lastLines(m_job.output(), 8).c_str()), true);
+        if (!m_job.stopped()) {
+            m_notices.add(trf("The build failed:\n%s", lastLines(m_job.output(), 8).c_str()), true, [this] { m_showBuildLog = true; });
+            m_showBuildLog = true;
+        }
         return;
     }
     m_changedSource.clear();
-    if (then.empty()) setStatus(tr("Built the game"), false);
-    else runBuilt(then);
+    m_notices.clear(); // "build it first" and the last failed build are over
+    setStatus(tr("Built the game"), false);
+    if (!then.empty()) runBuilt(then);
 }
 
 void App::run(const std::vector<TestItem>& items) {
+    const bool unbuilt = !items.empty() && !m_memoryCheck && headlessExe(m_project).empty();
     if (m_buildFirst && !items.empty()) startBuild(items);
+    else if (unbuilt && !m_job.running() && !buildEngine(m_project).empty()) m_offerBuild = items;
     else runBuilt(items);
+}
+
+void App::drawBuildOffer() {
+    if (!m_offerBuild.empty() && !ImGui::IsPopupOpen("##buildoffer")) ImGui::OpenPopup("##buildoffer");
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    if (!ImGui::BeginPopupModal("##buildoffer", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_AlwaysAutoResize)) {
+        m_offerBuild.clear();
+        return;
+    }
+    ImGui::TextUnformatted(tr("The game isn't built yet. Build it, then run the tests?"));
+    ImGui::Spacing();
+    if (mkkit::actionButton(kIconPlay, tr("Build and Run"), {.primary = true, .iconFont = iconFont})) {
+        startBuild(std::exchange(m_offerBuild, {}));
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::SameLine();
+    if (mkkit::actionButton(kIconCancel, tr("Cancel"), {.iconFont = iconFont}) || mkkit::cancelPressed()) {
+        m_offerBuild.clear();
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
+}
+
+std::string App::buildLogText() const {
+    if (!m_buildLog) return {};
+    const std::lock_guard<std::mutex> lock(m_buildLog->mutex);
+    return m_buildLog->text;
+}
+
+std::string App::lastBuildLine() const {
+    if (!m_buildLog) return {};
+    const std::lock_guard<std::mutex> lock(m_buildLog->mutex);
+    return m_buildLog->last;
+}
+
+void App::drawBuildLog() {
+    if (!m_showBuildLog || !m_buildLog) return;
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(vp->WorkSize.x * 0.75f, vp->WorkSize.y * 0.7f), ImGuiCond_Appearing);
+    if (ImGui::Begin((std::string(tr("Build Log")) + "###buildlog").c_str(), &m_showBuildLog, ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings)) {
+        const std::string text = buildLogText();
+        if (mkkit::actionButton(kIconCopy, tr("Copy"), {.iconFont = iconFont})) SDL_SetClipboardText(text.c_str());
+        // Follows the newest line unless it was scrolled up
+        ImGui::BeginChild("##log", ImVec2(0, 0), ImGuiChildFlags_Borders, ImGuiWindowFlags_HorizontalScrollbar);
+        const bool atEnd = ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - 4.0f;
+        ImGui::TextUnformatted(text.c_str(), text.c_str() + text.size());
+        if (atEnd) ImGui::SetScrollHereY(1.0f);
+        ImGui::EndChild();
+    }
+    ImGui::End();
 }
 
 void App::runBuilt(const std::vector<TestItem>& items) {
@@ -585,6 +659,15 @@ void App::drawTests() {
         ImGui::BeginDisabled(m_job.running() || m_runner.left() > 0);
         if (mkkit::actionButton(kIconPlay, tr("Build the Game"), {.iconFont = iconFont, .tooltip = tr("Runs the engine's build script for this project")})) startBuild({});
         ImGui::EndDisabled();
+    }
+    if (m_buildLog) {
+        const bool building = m_job.running() && m_job.key() == "build";
+        if (mkkit::actionButton(nullptr, tr("Build Log"), {.iconFont = iconFont})) m_showBuildLog = true;
+        if (building) {
+            ImGui::SameLine();
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextDisabled("%s", lastBuildLine().c_str());
+        }
     }
 
     for (const std::string& p : m_testProblems) {

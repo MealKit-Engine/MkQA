@@ -270,6 +270,9 @@ bool App::useProject(const std::string& directory) {
     stopRuns(); // the other project's tests
     m_job.stop();
     m_afterBuild.clear();
+    m_buildLog.reset();
+    m_showBuildLog = false;
+    m_offerBuild.clear();
     m_bisectTest.clear(), m_bisectOutput.clear();
     m_coverageRead = false;
     m_project = p;
@@ -377,6 +380,8 @@ void App::frame(double dt) {
         m_selectTests = false;
     }
     drawDeletePopup();
+    drawBuildOffer();
+    drawBuildLog();
     drawIssuePopup();
     drawNotices();
 }

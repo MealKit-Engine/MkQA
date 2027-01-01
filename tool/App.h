@@ -23,6 +23,7 @@
 #include <filesystem>
 #include <functional>
 #include <future>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -141,6 +142,10 @@ private:
     void startBuild(std::vector<TestItem> then); // then: the tests to run when it worked
     void startBisect(const std::string& test, bool engine);
     void pollJob();
+    void drawBuildOffer(); // run asked for, nothing built yet: [Build and Run]
+    void drawBuildLog();   // what the build script printed, while it runs and after
+    std::string buildLogText() const;
+    std::string lastBuildLine() const;
     void drawMute(const TestResult& result);
     const Muted* muted(const std::string& test) const;
     void refreshTests(); // the scenarios, their tags and the checklists
@@ -309,6 +314,13 @@ private:
     std::string m_jobProject;          // the project the job is for
     std::vector<TestItem> m_afterBuild;
     bool m_buildFirst = false;         // build before every run
+    struct BuildLog {
+        std::mutex mutex;
+        std::string text, last;
+    };
+    std::shared_ptr<BuildLog> m_buildLog; // of the last build of this project; the job's thread writes it
+    bool m_showBuildLog = false;
+    std::vector<TestItem> m_offerBuild; // the run that waits for [Build and Run]
     std::string m_bisectTest, m_bisectOutput; // of the last search
     std::vector<Muted> m_muted;        // qa/muted.txt
     std::string m_today;
