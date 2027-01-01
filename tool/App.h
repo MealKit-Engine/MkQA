@@ -290,8 +290,9 @@ private:
         float split = 0.5f;
     } m_view;
     struct NewTest {
-        int kind = 0; // the game at a tick, its menus, a scene, performance
-        std::string name, scene, when = "2s", press, camera = "0 3 -8 0 0";
+        int kind = 4; // the game at a tick, its menus, a scene, performance, gameplay (a scenario)
+        std::string name, scene, when = "2s", press, camera = "0 3 -8 0 0", length = "5s", recording;
+        int seed = 1;
         int frame = 120;
         std::string error;
     } m_new;

@@ -724,7 +724,7 @@ void App::drawTests() {
     const float height = std::max(ImGui::GetContentRegionAvail().y - below - ImGui::GetStyle().ItemSpacing.y, ImGui::GetFrameHeight() * 4.0f);
     ImGui::BeginChild("##scenarios", ImVec2(0, height));
     if (m_items.empty() && m_others.empty()) {
-        mkkit::emptyState(tr("No tests yet. Save a scenario from a report ([Save as Scenario]) or from editor play, or add a picture or performance test above."));
+        mkkit::emptyState(tr("No tests yet. Add one with [New Test...], or save a scenario from a report ([Save as Scenario]) or from editor play."));
     } else if (shown.empty() && m_others.empty()) {
         mkkit::noMatches();
     }
