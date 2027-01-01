@@ -190,7 +190,7 @@ bool pictureTask(const Project& project, const TestItem& item, const RunSettings
     const fs::path folder = mkcontract::pathOf(out.picture).parent_path();
     if (!it->game) {
         const std::string renderer = sceneRenderer(project, item.backend);
-        if (renderer.empty()) return error = "a scene shot is drawn by MkRender, which isn't installed (get it in MkManager, or name its folder in MEALKIT_TOOLS)", false;
+        if (renderer.empty()) return out.needs = "MkRender", error = "a scene shot is drawn by MkRender, which isn't installed (get it in MkManager, or name its folder in MEALKIT_TOOLS)", false;
         // One shot per program: MkRender saves <name>.png into a folder, so each gets its own
         const std::string own = mkcontract::utf8Of(folder / mkcontract::pathOf("scene-" + mkcontract::utf8Of(mkcontract::pathOf(out.picture).stem())));
         const std::string list = mkcontract::joinPath(own, "shots.txt");
@@ -265,7 +265,7 @@ bool screenTask(const Project& project, const TestItem& item, const RunSettings&
     out = {};
     out.id = item.id, out.file = item.file;
     const std::string editor = suiteTool(project, "MkUI");
-    if (editor.empty()) return error = "screens are checked by MkUI, which isn't installed (get it in MkManager, or name its folder in MEALKIT_TOOLS)", false;
+    if (editor.empty()) return out.needs = "MkUI", error = "screens are checked by MkUI, which isn't installed (get it in MkManager, or name its folder in MEALKIT_TOOLS)", false;
     out.screens = true;
     out.args = {editor, "--layout-check", "--project", project.directory};
     if (!item.name.empty()) out.args.insert(out.args.end(), {"--game-lang", item.name});

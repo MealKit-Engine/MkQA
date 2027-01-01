@@ -142,6 +142,8 @@ private:
     void startBuild(std::vector<TestItem> then); // then: the tests to run when it worked
     void startBisect(const std::string& test, bool engine);
     void pollJob();
+    void installTool(const std::string& manager, const std::string& name);
+    std::string m_installing;
     void drawBuildOffer(); // run asked for, nothing built yet: [Build and Run]
     void drawBuildLog();   // what the build script printed, while it runs and after
     std::string buildLogText() const;
