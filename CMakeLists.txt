@@ -4,7 +4,7 @@
 #   cmake -S . -B build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build/linux && ctest --test-dir build/linux   (build/<os>: windows, linux, macos)
 #   cmake --install build --prefix "%LOCALAPPDATA%\MealKit\tools\qa"   (the editor's [Tools] menu finds it there)
 cmake_minimum_required(VERSION 3.25)
-project(mkqa VERSION 0.19.1 LANGUAGES C CXX)
+project(mkqa VERSION 0.19.2 LANGUAGES C CXX)
 
 # Built on its own with clang or GCC: compiles through ccache and links with lld, where they are installed. A host project sets its own.
 # Objects fit any folder this repository is checked out to (a git worktree, another machine), so paths are hashed relative to it and no
@@ -165,4 +165,14 @@ if(TARGET MkQA AND NOT CMAKE_CROSSCOMPILING) # RunGolden starts the program itse
     mkkit_golden_test(mkqa_window_dark MkQA tests/window/dark.png ARGS --project project --tests --select bot_falls --frames 40 --size 1200x760)
     mkkit_golden_test(mkqa_window_light MkQA tests/window/light.png ARGS --project project --tests --select "match_flow [seed 1]" --frames 40 --size 1200x760 --theme light)
     mkkit_golden_test(mkqa_window_checklists MkQA tests/window/checklists.png ARGS --project project --command Checklists --frames 40 --size 1200x760 --theme contrast --text-size 125)
+endif()
+
+# Licenses of everything linked or bundled (tools/gen_notices.ps1 writes the file): beside the program, so every package has it
+configure_file(${CMAKE_CURRENT_SOURCE_DIR}/THIRD_PARTY_NOTICES.txt ${CMAKE_BINARY_DIR}/bin/THIRD_PARTY_NOTICES.txt COPYONLY)
+install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/THIRD_PARTY_NOTICES.txt DESTINATION .)
+find_program(MK_POWERSHELL NAMES pwsh powershell)
+if(MK_POWERSHELL) # fails when a dependency has no license entry or the file is out of date
+    add_test(NAME mkqa_notices COMMAND ${MK_POWERSHELL} -NoProfile -ExecutionPolicy Bypass -File ${CMAKE_CURRENT_SOURCE_DIR}/tools/gen_notices.ps1 -Check)
+else()
+    message(STATUS "No PowerShell: the mkqa_notices test is left out")
 endif()

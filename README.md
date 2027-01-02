@@ -218,3 +218,10 @@ MkQA --project . --run-tests --suite nightly --retry 1 --random 50 --seed %RUN_N
 | `third_party/mkkit` | MealKit tool kit (theme, widgets, strings) | MIT |
 | `third_party/fluent-icons` | Fluent UI System Icons (icon font) | MIT |
 | `third_party/pretendard` | Pretendard (UI font) | OFL-1.1 |
+
+## Third-party notices
+
+`THIRD_PARTY_NOTICES.txt` holds the licenses of everything the program links or ships; every package has it. It is written by
+`pwsh -NoProfile -File tools/gen_notices.ps1` from `third_party/<lib>/mealkit.txt` and the libraries' own license files, never by hand.
+A new library needs that `mealkit.txt`; the `mkqa_notices` test fails without it, or when the file is out of date (also after copying in
+another version of MkKit or another library of ours).
