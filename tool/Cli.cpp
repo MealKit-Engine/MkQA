@@ -1,5 +1,6 @@
 #include "Cli.h"
 
+#include "mkqa/Balance.h"
 #include "mkqa/Bisect.h"
 #include "mkqa/Build.h"
 #include "mkqa/Coverage.h"
@@ -368,6 +369,72 @@ int printHistory(const Cli& cli) {
     return cli.html.empty() || writePage(cli.html, htmlReport(gameName(project), builds, readPerfTests(project))) ? 0 : 1;
 }
 
+// --balance: many bot matches, added up
+int balanceRun(const Cli& cli) {
+    Project project;
+    if (!openProject(cli.project, project)) return 1;
+    if (cli.build) {
+        std::printf("building...\n");
+        std::fflush(stdout);
+        const BuildOutcome built = buildGame(project, buildRoot(project), "Release", [] { return mkkit::jobStopRequested(); });
+        if (!built.ok) {
+            std::printf("%s\nthe build %s: no match ran\n", lastLines(built.output, 40).c_str(), built.stopped ? "was stopped" : "failed");
+            if (!built.stopped) tellChannel(cli, project, "the build failed, no balance match ran\n" + lastLines(built.output, 10));
+            return 1;
+        }
+    }
+    const std::string headless = headlessExe(project);
+    if (headless.empty()) {
+        std::printf("Build the game first (or --build): no %s_headless in %s/build/<os>/Release/bin\n", project.name.c_str(), buildRoot(project).c_str());
+        return 1;
+    }
+    BalanceSettings settings;
+    settings.matches = cli.balance;
+    if (cli.playersGiven) settings.players = std::clamp(cli.players, 1u, 8u);
+    if (!cli.length.empty()) settings.seconds = secondsOf(cli.length);
+    if (!(settings.seconds > 0.0)) return std::printf("--length %s: a time such as 180 or 3m\n", cli.length.c_str()), 1;
+    settings.seed = cli.seedGiven ? cli.seed : 1;
+    if (!cli.scene.empty()) {
+        settings.scene = resolveFile(project, cli.scene);
+        if (settings.scene.empty() || !mkcontract::pathExists(settings.scene)) return std::printf("No scene %s\n", cli.scene.c_str()), 1;
+    }
+    if (!cli.tuning.empty()) {
+        settings.tuning = resolveFile(project, cli.tuning);
+        if (settings.tuning.empty() || !mkcontract::pathExists(settings.tuning)) return std::printf("No tuning file %s\n", cli.tuning.c_str()), 1;
+    }
+    if (cli.jobs >= 0) settings.jobs = static_cast<unsigned>(cli.jobs);
+    if (cli.timeout) settings.timeoutSeconds = cli.timeout;
+    warnOldBuild(project, headless);
+    size_t printed = 0;
+    const BalanceResult result = runBalance(project, headless, settings, [] { return mkkit::jobStopRequested(); }, [&](size_t done, size_t of) {
+        mkkit::JobProgress p;
+        p.fraction = static_cast<float>(done) / static_cast<float>(of);
+        p.what = std::to_string(done) + " of " + std::to_string(of) + " matches";
+        mkkit::reportProgress(p);
+        if (done * 10 / of > printed * 10 / of) std::printf("%s\n", p.what.c_str()), std::fflush(stdout);
+        printed = done;
+    });
+    if (result.stopped) return std::printf("stopped\n"), 1;
+    if (!result.totals[0].matches) {
+        std::printf("No match ran. The game needs module game 0.2.120 or newer. The first one said:\n%s\n", result.error.c_str());
+        tellChannel(cli, project, "no balance match ran\n" + result.error);
+        return 1;
+    }
+    std::printf("\n%s", balanceText(project, settings, result).c_str());
+    if (result.failed) std::printf("\n%u matches failed, the first:\n%s\n", result.failed, result.error.c_str());
+    std::string page = cli.html;
+    if (page.empty()) {
+        std::error_code ec;
+        std::filesystem::create_directories(mkcontract::pathOf(workFolder(project)), ec);
+        page = mkcontract::joinPath(workFolder(project), "balance.html");
+    }
+    if (!writePage(page, balanceHtml(gameName(project), project, settings, result))) return 1;
+    std::printf("\nreport: %s\n", page.c_str());
+    if (result.failed) tellChannel(cli, project, std::to_string(result.failed) + " balance matches failed");
+    std::fflush(stdout);
+    return result.failed ? 1 : 0;
+}
+
 // --bisect: the commit that broke a test
 int findChange(const Cli& cli) {
     BisectRequest request;
@@ -706,10 +773,10 @@ int setSchedule(const Cli& cli) {
         bool runs = false, html = false;
         for (size_t i = 0; i < cli.kept.size(); ++i) {
             if (cli.kept[i] == "--project") ++i;
-            else runs = runs || cli.kept[i] == "--run-tests", html = html || cli.kept[i] == "--html", command.push_back(cli.kept[i]);
+            else runs = runs || cli.kept[i] == "--run-tests" || cli.kept[i] == "--balance", html = html || cli.kept[i] == "--html", command.push_back(cli.kept[i]);
         }
         if (!runs) command.push_back("--run-tests");
-        if (!html) command.insert(command.end(), {"--html", mkcontract::joinPath(workFolder(project), "scheduled.html")});
+        if (!html) command.insert(command.end(), {"--html", mkcontract::joinPath(workFolder(project), cli.balance ? "balance.html" : "scheduled.html")});
         std::error_code ec;
         std::filesystem::create_directories(mkcontract::pathOf(workFolder(project)), ec);
         if (!mkcontract::writeFile(script, scheduleScript(command, windows))) {
@@ -811,7 +878,10 @@ bool Cli::takeOne(int& i, int argc, char** argv) {
     else if (a == "--soak") soak = secondsOf(v);
     else if (a == "--random") random = number();
     else if (a == "--seed") seed = std::strtoull(v.c_str(), nullptr, 10), seedGiven = true;
-    else if (a == "--players") players = number();
+    else if (a == "--players") players = number(), playersGiven = true;
+    else if (a == "--balance") balance = number();
+    else if (a == "--length") length = v;
+    else if (a == "--tuning") tuning = v;
     else if (a == "--ticks") ticks = number();
     else if (a == "--scene") scene = v;
     else if (a == "--clients") clients = numbers(v);
@@ -835,6 +905,7 @@ int Cli::run() {
     if (!open.empty()) return openReport(*this);
     if (list) return printList(*this);
     if (!approve.empty() || !accept.empty()) return takeAsRight(*this);
+    if (balance) return balanceRun(*this);
     if (runTests) return mkqa::tool::runTests(*this);
     if (history) return printHistory(*this);
     if (!show.empty()) return showReport(*this, false);

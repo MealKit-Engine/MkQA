@@ -2,6 +2,7 @@
 #include "Strings.h"
 
 #include <mkkit/StringsTest.h>
+#include "mkqa/Balance.h"
 #include "mkqa/Reports.h"
 #include "mkqa/Bisect.h"
 #include "mkqa/Build.h"
@@ -1202,6 +1203,43 @@ void testScreens(const fs::path& root) {
     CHECK(!parseScreenCheck("LAYOUT ok ui/hud.ui: 4 view(s)\n", screens, failed, problems));
 }
 
+// Balance runs: what the matches print, added up
+void testBalance() {
+    const BalanceMatch a = parseBalanceMatch("PICK 0 body 1\r\nPICK 1 body 2\nROUND 1 ticks 120 winner 1\nROUND 2 ticks 60 winner 0 slots 3\n"
+                                             "EVENT Jump 4 2,2\nEVENT Break 0 0,0\nSTATE slots[].score 2\nSTATE slots[].score 3\nSTATE holder 4294967295\nFINAL tick=9 hash=ab desync=0\n");
+    CHECK(a.rounds.size() == 2 && a.rounds[0].winners == 2 && a.rounds[1].winners == 3 && a.picks.size() == 2 && a.hash == "ab");
+    CHECK(a.values.at("slots[].score") == 5.0 && !a.values.count("holder") && a.events.size() == 2);
+    BalanceResult result;
+    result.totals[0].add(a);
+    result.totals[0].add(parseBalanceMatch("PICK 0 body 2\nROUND 1 ticks 60 winner -\nEVENT Jump 0 0\nEVENT Break 0 0\nFINAL tick=9 hash=cd\n"));
+    const BalanceTotals& t = result.totals[0];
+    CHECK(t.matches == 2 && t.rounds == 3 && t.unwon == 1 && t.shortest == 60 && t.longest == 120 && t.outcomes.size() == 2);
+    CHECK(t.choices.at("body 1").picked == 1 && t.choices.at("body 1").rounds == 2 && t.choices.at("body 1").won == 1);
+    CHECK(t.choices.at("body 2").picked == 2 && t.choices.at("body 2").rounds == 3 && t.choices.at("body 2").won == 2);
+    CHECK(t.events.at("Jump").times == 4 && t.events.at("Jump").matches == 1 && t.events.at("Break").times == 0);
+    CHECK(t.values.at("slots[].score").low == 0.0 && t.values.at("slots[].score").high == 5.0);
+    BalanceSettings settings;
+    Project project;
+    project.tickRate = 60;
+    const auto said = [&](const char* text) {
+        for (const std::string& note : balanceNotes(settings, result))
+            if (note.find(text) != std::string::npos) return true;
+        return false;
+    };
+    CHECK(said("Never happened in any match: Break.") && !said("exactly the same"));
+    const BalanceMatch same = parseBalanceMatch("ROUND 1 ticks 60 winner 0\nFINAL tick=9 hash=ee\n");
+    result.totals[0] = {};
+    for (int i = 0; i < 100; ++i) result.totals[0].add(same);
+    CHECK(said("exactly the same"));
+    for (int i = 0; i < 20; ++i) result.totals[0].add(parseBalanceMatch("ROUND 1 ticks 60 winner 1\nFINAL tick=9 hash=ff\n"));
+    CHECK(said("Side 1 wins far more"));
+    CHECK(balanceText(project, settings, result).find("Won by side 1") != std::string::npos);
+    CHECK(balanceHtml("<game>", project, settings, result).find("&lt;game&gt; balance") != std::string::npos);
+    settings.seconds = 10.0;
+    const std::vector<std::string> args = balanceArgs(project, "headless", settings, 7, false);
+    CHECK(args.size() > 6 && args[2] == "7" && args[4] == "600");
+}
+
 // The daily schedule: its script and the lines of a crontab
 void testSchedule() {
     unsigned hour = 0, minute = 0;
@@ -1338,6 +1376,7 @@ int main() {
     testSaves(root);
     testScreens(root);
     testJunit();
+    testBalance();
     testBisect();
     testMute(root);
     testHealth();

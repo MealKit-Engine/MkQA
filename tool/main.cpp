@@ -20,6 +20,8 @@
 //                 [--mp-test [--clients 1,3] [--lag 0,80] [--jitter 0,20] [--loss 0,2] [--ticks N]]   every combination
 //                 [--random <runs> [--seed N] [--players N] [--ticks N] [--scene <file>]]
 //        how:     [--jobs N] [--retry N] [--fail-on-flaky] [--repeat N] [--soak 10m] [--timeout <seconds>]
+//   MkQA --balance <matches> [--players N] [--length 180|3m] [--tuning <file>] [--seed N] [--scene <file>] [--jobs N] [--build] [--html <file>]
+//        bot matches of the game's headless build: rounds and win rates, win rate of each choice, what never happens. Also with --schedule
 //   MkQA --schedule 03:00 --project <folder> [the options of --run-tests]   runs that every day, MkQA closed; --unschedule stops it
 //        results: [--junit <file.xml>] [--html <file>] [--results <folder> | --no-results]
 //   MkQA --approve <picture test>,...              the picture the last run drew is the right one ("all": every one that was drawn)
@@ -77,6 +79,9 @@ Without a window (with --project <folder>):
      how:   --jobs <n>  --retry <n>  --fail-on-flaky  --repeat <n>  --soak <10m>  --timeout <s>
             --shard <i/n>  --coverage  --memory-check  --build
      results: --junit <file.xml>  --html <file>  --results <folder> | --no-results  --notify <url>
+  --balance <matches>     bot matches: rounds, win rates, what never happens
+     [--players <n>] [--length <180|3m>] [--tuning <file>] [--seed <n>] [--scene <file>]
+     [--jobs <n>] [--build] [--html <file>]
   --schedule <hh:mm> [options of --run-tests], --unschedule   run them every day
   --approve <picture test>,...|all     --accept-performance <test>,...
   --history [--results <folder>] [--html <file>]
