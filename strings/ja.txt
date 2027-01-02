@@ -414,3 +414,6 @@ In the worst = 最悪の回
 That frame = そのフレーム
 %.0f ms at %.1f s = %.0f ms（%.1f 秒）
 A known failure that shouldn't fail the run while somebody works on it. Written to qa/muted.txt for the whole team = 対応中に実行を失敗させない既知の不具合。チーム全体用にqa/muted.txtに書き込みます
+screens are checked by MkUI, which isn't installed (get it in MkManager, or name its folder in MEALKIT_TOOLS) = 画面の検査は MkUI が行いますが、インストールされていません（MkManager で入手するか、MEALKIT_TOOLS にフォルダーを指定してください）
+a scene shot is drawn by MkRender, which isn't installed (get it in MkManager, or name its folder in MEALKIT_TOOLS) = シーンの画像は MkRender が描きますが、インストールされていません（MkManager で入手するか、MEALKIT_TOOLS にフォルダーを指定してください）
+the game isn't built (build/<os>/Release/bin) = ゲームがまだビルドされていません (build/<os>/Release/bin)

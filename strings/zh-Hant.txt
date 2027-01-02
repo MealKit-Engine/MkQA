@@ -414,3 +414,6 @@ In the worst = 最嚴重時
 That frame = 該影格
 %.0f ms at %.1f s = %.0f ms（%.1f 秒）
 A known failure that shouldn't fail the run while somebody works on it. Written to qa/muted.txt for the whole team = 已知失敗，處理期間不應使執行失敗。寫入 qa/muted.txt 供全團隊
+screens are checked by MkUI, which isn't installed (get it in MkManager, or name its folder in MEALKIT_TOOLS) = 畫面檢查由 MkUI 進行，但尚未安裝（請在 MkManager 中取得，或在 MEALKIT_TOOLS 中指定其資料夾）
+a scene shot is drawn by MkRender, which isn't installed (get it in MkManager, or name its folder in MEALKIT_TOOLS) = 場景截圖由 MkRender 繪製，但尚未安裝（請在 MkManager 中取得，或在 MEALKIT_TOOLS 中指定其資料夾）
+the game isn't built (build/<os>/Release/bin) = 遊戲尚未建置 (build/<os>/Release/bin)
