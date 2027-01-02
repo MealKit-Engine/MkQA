@@ -46,6 +46,10 @@ struct Cli {
     std::string shard;           // "2/4": this machine runs the second quarter of the tests
     std::string notify;          // a webhook that is told when the run fails (else MKQA_NOTIFY)
     std::string mute, unmute, until, why; // qa/muted.txt
+    // --balance <matches>: bot matches, and what they say about the game's balance
+    unsigned balance = 0;
+    bool playersGiven = false;
+    std::string length, tuning; // of a match ("180", "3m"); a second tuning file to compare with
     // Every day at that time, "03:00": the other options say what runs. unschedule: not anymore
     std::string schedule;
     bool unschedule = false;
@@ -54,7 +58,7 @@ struct Cli {
 
     bool take(int& i, int argc, char** argv);
     bool takeOne(int& i, int argc, char** argv);
-    bool wanted() const { return !schedule.empty() || unschedule || check || list || runTests || history || !show.empty() || !issue.empty() || !makeScenario.empty() || !open.empty() || fields || health || !bisect.empty() || !mute.empty() || !unmute.empty() || !approve.empty() || !accept.empty() || write.asked(); }
+    bool wanted() const { return !schedule.empty() || unschedule || check || list || runTests || history || !show.empty() || !issue.empty() || !makeScenario.empty() || !open.empty() || fields || health || !bisect.empty() || balance || !mute.empty() || !unmute.empty() || !approve.empty() || !accept.empty() || write.asked(); }
     int run(); // the exit code
 };
 
