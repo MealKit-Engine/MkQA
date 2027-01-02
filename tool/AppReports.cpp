@@ -205,7 +205,7 @@ void App::openFile() {
     std::string error = "no such file";
     Entry entry;
     if (!path.empty() && fileEntry(path, entry, error)) m_file = entry, m_selectFile = true;
-    else setStatus(trf("Cannot open %s: %s", arg.c_str(), error.c_str()), true);
+    else setStatus(trf("Cannot open %s: %s", arg.c_str(), said(error).c_str()), true);
 }
 
 void App::finishLoading() {
@@ -353,6 +353,7 @@ void App::drawList() {
         else if (times > 1) state = trf("%d times", static_cast<int>(times)), stateColor = mkkit::danger();
         if (!triage.done() && !triage.owner.empty()) state += (state.empty() ? "" : ", ") + triage.owner;
         ImGui::PushID(static_cast<int>(i));
+        const std::string unread = said(r.error);
         const mkkit::ListRowResult row = mkkit::listRow({.id = "report",
                                                          .name = !note.empty() ? note : !r.crashSite.empty() ? r.crashSite : !r.desyncSite.empty() ? r.desyncSite : std::string(kindLabel(kind)),
                                                          .detail = detail,
@@ -360,7 +361,7 @@ void App::drawList() {
                                                          .stateColor = stateColor,
                                                          .picture = [this, kind](ImDrawList& draw, ImVec2 min, float size) { kindPicture(draw, min, size, kind, iconFont); },
                                                          .selected = m_selected == static_cast<int>(i),
-                                                         .tooltip = !r.error.empty() ? r.error.c_str() : !r.crashSite.empty() ? r.crashSite.c_str() : nullptr});
+                                                         .tooltip = !r.error.empty() ? unread.c_str() : !r.crashSite.empty() ? r.crashSite.c_str() : nullptr});
         if (row.clicked) select(static_cast<int>(i));
         m_listFocused = m_listFocused || ImGui::IsItemFocused();
         if (row.opened && r.loaded) openInEditor(r);
@@ -442,7 +443,7 @@ void App::drawDetail() {
     if (iconButton(kIconDelete, tr("Delete"), tr("Moves it to the trash. Asks first"))) m_confirmDelete = true;
 
     if (!r.error.empty()) {
-        ImGui::TextColored(mkkit::danger(), "%s", trf("Cannot read: %s", r.error.c_str()).c_str());
+        ImGui::TextColored(mkkit::danger(), "%s", trf("Cannot read: %s", said(r.error).c_str()).c_str());
         return;
     }
     drawOpenAtTick(r);
@@ -557,7 +558,7 @@ void App::change(const std::function<void(Triage&)>& change) {
             if (fresh) t = shown;
             change(t);
         }, error)) {
-        setStatus(trf("Cannot save: %s", error.c_str()), true);
+        setStatus(trf("Cannot save: %s", said(error).c_str()), true);
         return;
     }
     m_triage[target] = readTriage(entry);
@@ -620,7 +621,7 @@ void App::drawTriage(const Report& r) {
         ImGui::SameLine();
         if (mkkit::iconButton(kIconDelete, tr("Delete File"), {.iconFont = iconFont, .detail = tr("Moves it to the trash")})) {
             std::string error;
-            if (!moveToTrash(file, error)) setStatus(trf("Cannot delete %s: %s", name.c_str(), error.c_str()), true);
+            if (!moveToTrash(file, error)) setStatus(trf("Cannot delete %s: %s", name.c_str(), said(error).c_str()), true);
         }
         ImGui::PopID();
     }
@@ -645,7 +646,7 @@ void App::drawDeletePopup() {
     if (mkkit::actionButton(kIconDelete, tr("Delete"), {.primary = true, .iconFont = iconFont})) {
         std::string error;
         if (trashReport(entry, error)) setStatus(trf("Moved %s to the trash", entry.name.c_str()), false);
-        else setStatus(trf("Cannot delete %s: %s", entry.name.c_str(), error.c_str()), true);
+        else setStatus(trf("Cannot delete %s: %s", entry.name.c_str(), said(error).c_str()), true);
         if (!entry.from.empty()) m_sinceShared = 1e9;
         refresh();
         ImGui::CloseCurrentPopup();
@@ -667,22 +668,22 @@ void App::startIssue(const Report& r) {
 void App::drawIssuePopup() {
     const bool working = m_issue.made.valid();
     if (isReady(m_issue.made)) {
-        const auto [ok, said] = m_issue.made.get();
+        const auto [ok, reply] = m_issue.made.get();
         if (ok) {
             std::string error;
-            const std::string address = said;
+            const std::string address = reply;
             if (!changeTriage(m_issue.entry, userName(), [&](Triage& t) {
                     t.issue = address;
                     if (t.status == Status::New) t.status = Status::Open;
                 }, error))
-                setStatus(trf("Cannot save: %s", error.c_str()), true);
+                setStatus(trf("Cannot save: %s", said(error).c_str()), true);
             setStatus(trf("Made the issue %s", address.c_str()), false);
             m_issue.open = false;
             m_dropScan = m_scan.valid();
             if (!m_issue.entry.from.empty()) m_sinceShared = 1e9;
             refresh();
         } else {
-            m_issue.error = said;
+            m_issue.error = reply;
         }
     }
     const char* id = "###issue";
@@ -743,7 +744,7 @@ void App::drawIssuePopup() {
 void App::share(const Report& r) {
     std::string error;
     if (!shareReport(r.entry, m_settings.sharedReports, userAtPc(), error)) {
-        setStatus(trf("Cannot send %s: %s", r.entry.name.c_str(), error.c_str()), true);
+        setStatus(trf("Cannot send %s: %s", r.entry.name.c_str(), said(error).c_str()), true);
         return;
     }
     setStatus(trf("Sent %s to the shared folder", r.entry.name.c_str()), false);
@@ -754,7 +755,7 @@ void App::share(const Report& r) {
 
 void App::openDump(const Report& r) {
     std::string path, error;
-    if (!dumpForDebugger(r, symbolSource(buildRoot(m_project), m_settings.symbols), path, error)) setStatus(trf("Cannot open the dump: %s", error.c_str()), true);
+    if (!dumpForDebugger(r, symbolSource(buildRoot(m_project), m_settings.symbols), path, error)) setStatus(trf("Cannot open the dump: %s", said(error).c_str()), true);
     else if (!SDL_OpenURL(("file:///" + path).c_str())) setStatus(trf("No program opens %s", path.c_str()), true);
 }
 
@@ -789,7 +790,7 @@ void App::drawDesync(const Report& r) {
         return;
     }
     if (d.tick < 0) ImGui::TextWrapped("%s", trf("The hashes of the %u ticks all dumps have are the same: the players parted before or after them.", static_cast<unsigned>(d.commonTicks)).c_str());
-    for (const std::string& n : d.notes) ImGui::TextColored(mkkit::warning(), "%s", n.c_str());
+    for (const std::string& n : d.notes) ImGui::TextColored(mkkit::warning(), "%s", said(n).c_str());
     if (!d.odd.empty()) {
         std::string who;
         for (const uint32_t p : d.odd) who += (who.empty() ? "" : ", ") + std::to_string(p);
@@ -839,7 +840,7 @@ void App::openInEditor(const Report& picked, uint32_t tick) {
     if (!tick && picked.entry.kind == Kind::Desync) tick = static_cast<uint32_t>(std::strtoul(picked.value("tick").c_str(), nullptr, 10));
     std::string file, error;
     if (!editorFile(report, file, error)) {
-        setStatus(trf("Cannot open %s: %s", report.entry.name.c_str(), error.c_str()), true);
+        setStatus(trf("Cannot open %s: %s", report.entry.name.c_str(), said(error).c_str()), true);
         return;
     }
     startEditor(file, tick, report.entry.name);
