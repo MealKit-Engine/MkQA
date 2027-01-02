@@ -416,7 +416,7 @@ int balanceRun(const Cli& cli) {
     });
     if (result.stopped) return std::printf("stopped\n"), 1;
     if (!result.totals[0].matches) {
-        std::printf("No match ran. The game needs module game 0.2.119 or newer. The first one said:\n%s\n", result.error.c_str());
+        std::printf("No match ran. The game needs module game 0.2.120 or newer. The first one said:\n%s\n", result.error.c_str());
         tellChannel(cli, project, "no balance match ran\n" + result.error);
         return 1;
     }

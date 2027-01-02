@@ -3,7 +3,7 @@
 // Balance runs: the game's headless build plays many bot matches, several at once, and this adds up what it printed: how long
 // rounds take and who wins them, the win rate of each choice players start with, how often each kind of event happens (and which
 // never do), and the numbers of the state at the end. No window/ImGui. A game reports all but the rounds and choices without
-// any code of its own (module game 0.2.119).
+// any code of its own (module game 0.2.120).
 #include "mkqa/Tests.h"
 
 #include <cstdint>
