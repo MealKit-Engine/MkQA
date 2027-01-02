@@ -332,7 +332,7 @@ void App::frame(double dt) {
         std::string error;
         const auto it = m_byPath.find(m_attachTo);
         if (it == m_byPath.end() || !attachFile(m_reports[it->second].entry, file, error))
-            setStatus(trf("Cannot attach %s: %s", file.c_str(), error.c_str()), true);
+            setStatus(trf("Cannot attach %s: %s", file.c_str(), said(error).c_str()), true);
     }
     if (m_pickShared.take(file) && m_project.valid) {
         if (!setSharedReports(m_project, file)) setStatus(trf("Cannot write %s", qaFolder(m_project).c_str()), true);

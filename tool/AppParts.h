@@ -4,6 +4,7 @@
 #include "Strings.h"
 #include "mkqa/Reports.h"
 #include "mkqa/Scenarios.h"
+#include "Reasons.h"
 
 #include <mkcontract/Files.h>
 #include <mkkit/Form.h>

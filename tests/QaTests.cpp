@@ -1,4 +1,5 @@
 // mkqa tests: zip reading, recordings, the report list and reports, projects. Builds a fake game folder in the temp folder.
+#include "../tool/Reasons.h"
 #include "Strings.h"
 
 #include <mkkit/StringsTest.h>
@@ -1144,6 +1145,29 @@ void testFiles(const fs::path& root) {
     CHECK(newerSource(project, str(p / "nothing")).empty());
 }
 
+// What the library says, in the window's language; what the game printed stays
+void testReasons() {
+    setLanguage("en");
+    for (const char* english : {"no .save files in C:/game/tests/saves/old", "line 4: unknown key x", "\"run a\": there is no value fps", "player 2 == 3 (got 1)",
+                                "no picture was drawn (exit code 3)", "FAIL: no end after 5 s: stopped\ncannot write to the trash /t"})
+        CHECK(said(english) == english);
+    mkkit::loadStrings({MKQA_SOURCE_DIR "/strings"});
+    setLanguage("ko");
+    const auto filled = [](const char* english, const char* value) { return trf(english, value); };
+    CHECK(said("no .save files in C:/x") == filled("no .save files in %s", "C:/x"));
+    // The more exact one of two that fit
+    CHECK(said("cannot write to the trash /t") == filled("cannot write to the trash %s", "/t"));
+    CHECK(said("cannot write /t") == filled("cannot write %s", "/t"));
+    // A reason inside a reason, several lines, and an exit code behind a known or an unknown line
+    CHECK(said("line 4: no value") == trf("line %s: %s", "4", tr("no value")));
+    CHECK(said("no value\nthe game didn't run") == std::string(tr("no value")) + "\n" + tr("the game didn't run"));
+    CHECK(said("no picture was drawn (exit code 3)") == std::string(tr("no picture was drawn")) + " " + filled("(exit code %s)", "3"));
+    CHECK(said("[FATAL] device lost (exit code 3)") == "[FATAL] device lost " + filled("(exit code %s)", "3"));
+    CHECK(said("frame 12.0 ms, usually 10.0 ms (20% more)") == trf("%s, usually %s (%s%% more)", "frame 12.0 ms", "10.0 ms", "20"));
+    CHECK(said("tick 300 playerCount == 2 (got 1)") == "tick 300 playerCount == 2 (got 1)");
+    setLanguage("en");
+}
+
 // Every tr()/trf()/trn() text of the app has its line in every strings/<code>.txt (mkkit/StringsTest.h)
 void testTranslations() {
     CHECK(mkkit::checkStrings(MKQA_SOURCE_DIR "/tool", MKQA_SOURCE_DIR "/strings") == 0);
@@ -1387,6 +1411,7 @@ int main() {
     testProjectCheck(root);
     testTests(root);
     testFiles(root);
+    testReasons();
     testTranslations();
     fs::remove_all(root, ec);
     if (g_failures) {

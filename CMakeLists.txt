@@ -4,7 +4,7 @@
 #   cmake -S . -B build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build/linux && ctest --test-dir build/linux   (build/<os>: windows, linux, macos)
 #   cmake --install build --prefix "%LOCALAPPDATA%\MealKit\tools\qa"   (the editor's [Tools] menu finds it there)
 cmake_minimum_required(VERSION 3.25)
-project(mkqa VERSION 0.20.1 LANGUAGES C CXX)
+project(mkqa VERSION 0.20.2 LANGUAGES C CXX)
 
 # Built on its own with clang or GCC: compiles through ccache and links with lld, where they are installed. A host project sets its own.
 # Objects fit any folder this repository is checked out to (a git worktree, another machine), so paths are hashed relative to it and no
@@ -62,7 +62,7 @@ if(MKQA_BUILD_TOOL)
         target_compile_options(mkqa_imgui PRIVATE /utf-8)
     endif()
 
-    add_executable(MkQA WIN32 tool/main.cpp tool/Cli.h tool/Cli.cpp tool/App.h tool/App.cpp tool/AppReports.cpp tool/AppTests.cpp tool/AppTestKinds.cpp tool/Loader.h tool/Loader.cpp)
+    add_executable(MkQA WIN32 tool/main.cpp tool/Cli.h tool/Cli.cpp tool/App.h tool/App.cpp tool/AppReports.cpp tool/AppTests.cpp tool/AppTestKinds.cpp tool/Loader.h tool/Loader.cpp tool/Reasons.h tool/Reasons.cpp)
     target_link_libraries(MkQA PRIVATE mkqa mkqa_imgui mkkit_sdl_app mkkit_jobs SDL3::SDL3-static)
     target_compile_definitions(MkQA PRIVATE MKQA_VERSION="${PROJECT_VERSION}")
     set_target_properties(MkQA PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
@@ -117,7 +117,7 @@ foreach(target mkqa MkQA)
 endforeach()
 
 enable_testing()
-add_executable(mkqa_tests tests/QaTests.cpp)
+add_executable(mkqa_tests tests/QaTests.cpp tool/Reasons.h tool/Reasons.cpp)
 target_link_libraries(mkqa_tests PRIVATE mkqa)
 target_compile_definitions(mkqa_tests PRIVATE MKQA_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 if(MSVC)

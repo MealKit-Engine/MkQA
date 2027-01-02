@@ -255,7 +255,7 @@ void App::startBuild(std::vector<TestItem> then) {
     std::string error;
     const std::vector<std::string> args = buildArgs(m_project, buildRoot(m_project), m_memoryCheck ? "Sanitize" : "Release", error);
     if (args.empty()) {
-        setStatus(trf("Cannot build: %s", error.c_str()), true);
+        setStatus(trf("Cannot build: %s", said(error).c_str()), true);
         return;
     }
     m_afterBuild = std::move(then);
@@ -461,7 +461,7 @@ void App::openTestAtTick(const TestItem& item, uint32_t tick) {
     if (editorExe(m_project.engine).empty()) return startEditor({}, tick, item.id); // says what is missing
     std::string error;
     const std::string file = scenarioToRun(item, workFolder(m_project), error);
-    if (file.empty()) return setStatus(trf("Cannot open %s: %s", item.id.c_str(), error.c_str()), true);
+    if (file.empty()) return setStatus(trf("Cannot open %s: %s", item.id.c_str(), said(error).c_str()), true);
     std::string text;
     mkcontract::readFile(file, text);
     if (const std::string inputs = ScenarioDoc::parse(text).value("inputs"); !inputs.empty())
@@ -511,7 +511,7 @@ void App::runRandom() {
         std::string error;
         RunTask task;
         if (!randomTask(m_project, headless, input, {}, task, error)) {
-            setStatus(trf("Cannot make random input: %s", error.c_str()), true);
+            setStatus(trf("Cannot make random input: %s", said(error).c_str()), true);
             break;
         }
         if (m_memoryCheck) task.timeoutSeconds = kScenarioTimeout * 4;
@@ -557,7 +557,7 @@ void App::pollRuns() {
     if (build.empty() && headlessExe(m_project).empty()) return; // only checks that need no game: no build to keep them under
     if (build.empty()) build = askBuild(headlessExe(m_project)); // only mp_test ran: its games write to files
     if (!keepResults(resultsFolder(m_project, m_settings), buildOf(build, headlessExe(m_project)), finished, m_settings.results.empty() ? kKeptBuilds : 0, error))
-        setStatus(trf("Cannot keep the results: %s", error.c_str()), true);
+        setStatus(trf("Cannot keep the results: %s", said(error).c_str()), true);
     refreshHistory();
 }
 
@@ -611,7 +611,7 @@ void App::saveAsScenario(const Report& report) {
     if (needBuild(headlessExe(m_project))) return;
     std::string path, error;
     if (!writeScenarioFromReport(report, m_project, path, error)) {
-        setStatus(trf("Cannot save the scenario: %s", error.c_str()), true);
+        setStatus(trf("Cannot save the scenario: %s", said(error).c_str()), true);
         return;
     }
     refreshTests();
@@ -706,7 +706,7 @@ void App::drawTests() {
 
     for (const std::string& p : m_testProblems) {
         ImGui::PushStyleColor(ImGuiCol_Text, mkkit::warning());
-        ImGui::TextWrapped("%s", trf("Cannot read %s", p.c_str()).c_str());
+        ImGui::TextWrapped("%s", trf("Cannot read %s", said(p).c_str()).c_str());
         ImGui::PopStyleColor();
     }
 
@@ -872,7 +872,7 @@ void App::drawFieldPicker(ScenarioCheck& check, bool& changed) {
     readFields(tick);
     mkkit::searchField("##fieldsearch", tr("Search field"), m_fieldSearch, sizeof(m_fieldSearch), {.focus = ImGui::IsWindowAppearing()});
     if (m_fieldsRead.valid()) mkkit::spinner();
-    else if (!m_fields.error.empty()) ImGui::TextWrapped("%s", trf("Cannot read the fields: %s", m_fields.error.c_str()).c_str());
+    else if (!m_fields.error.empty()) ImGui::TextWrapped("%s", trf("Cannot read the fields: %s", said(m_fields.error).c_str()).c_str());
     else if (ImGui::BeginChild("##fieldlist")) {
         for (const auto& [path, value] : m_fields.list) {
             if (!contains(path, m_fieldSearch)) continue;
@@ -904,7 +904,7 @@ void App::drawChecks(const TestItem& item) {
     const ScenarioDoc doc = ScenarioDoc::parse(m_scenario.text);
     ImGui::BeginChild("##checks");
     ImGui::PushID(item.file.c_str());
-    for (const std::string& p : doc.problems()) ImGui::TextColored(mkkit::danger(), "%s", p.c_str());
+    for (const std::string& p : doc.problems()) ImGui::TextColored(mkkit::danger(), "%s", said(p).c_str());
 
     // A field shows the file until it is typed in: the text of the one being typed in is kept apart
     static std::string typing;
@@ -1000,7 +1000,7 @@ void App::drawChecks(const TestItem& item) {
             }
             if (edited) {
                 if (const std::string problem = checkProblem(c); problem.empty()) editScenario([&](ScenarioDoc& d) { d.setCheck(check.line, c); });
-                else setStatus(trf("Not saved: %s", problem.c_str()), true);
+                else setStatus(trf("Not saved: %s", said(problem).c_str()), true);
             }
             if (mkkit::iconButton(kIconDelete, tr("Remove Check"), {.iconFont = iconFont})) editScenario([&](ScenarioDoc& d) { d.removeLine(check.line); });
             ImGui::PopID();
@@ -1051,7 +1051,7 @@ void App::drawTestHistory(const std::string& id) {
         if (t.failedRuns) ImGui::TextUnformatted(trf("%u, %u failed", t.runs, t.failedRuns).c_str());
         else ImGui::Text("%u", t.runs);
         ImGui::TableNextColumn();
-        ImGui::TextWrapped("%s", t.message.c_str());
+        ImGui::TextWrapped("%s", said(t.message).c_str());
     }
     ImGui::EndTable();
 }
@@ -1140,7 +1140,7 @@ void App::drawTestDetail() {
         ImGui::EndDisabled();
     }
     ImGui::PushStyleColor(ImGuiCol_Text, r.state == TestState::Failed ? mkkit::danger() : mkkit::warning());
-    for (const std::string& line : r.failures) ImGui::TextWrapped("%s", tr(line.c_str())); // why a test can't run has a line in strings/
+    for (const std::string& line : r.failures) ImGui::TextWrapped("%s", said(line).c_str());
     ImGui::PopStyleColor();
     if (!r.needs.empty()) {
         if (const std::string manager = mkcontract::installedManager(); !manager.empty()) {
@@ -1201,7 +1201,7 @@ void App::drawChecklistsPanel() {
             if (writeNewChecklist(m_project, m_newChecklist, path, error)) {
                 m_checklist = path;
                 SDL_OpenURL(("file:///" + path).c_str());
-            } else setStatus(trf("Cannot make the checklist: %s", error.c_str()), true);
+            } else setStatus(trf("Cannot make the checklist: %s", said(error).c_str()), true);
             refreshTests();
             ImGui::CloseCurrentPopup();
         }
@@ -1248,7 +1248,7 @@ void App::drawChecklistsPanel() {
         ImGui::TextWrapped("%s", item.text.c_str());
         const auto answer = [&](const char* result) {
             std::string error;
-            if (!addCheckRecord(*list, {{}, build, userName(), result, item.text, m_checkNoteItem == item.text ? m_checkNote : std::string()}, error)) setStatus(trf("Cannot save: %s", error.c_str()), true);
+            if (!addCheckRecord(*list, {{}, build, userName(), result, item.text, m_checkNoteItem == item.text ? m_checkNote : std::string()}, error)) setStatus(trf("Cannot save: %s", said(error).c_str()), true);
             m_checkNote.clear(), m_checkNoteItem.clear();
         };
         ImGui::BeginDisabled(build.empty());
@@ -1420,7 +1420,7 @@ void App::drawMute(const TestResult& result) {
         ImGui::PopStyleColor();
         if (ImGui::SmallButton(tr("Unmute"))) {
             std::string error;
-            if (!unmuteTest(m_project, m_testSelected, error)) setStatus(error, true);
+            if (!unmuteTest(m_project, m_testSelected, error)) setStatus(said(error), true);
             m_muted = readMuted(m_project);
         }
         return;
@@ -1437,7 +1437,7 @@ void App::drawMute(const TestResult& result) {
     if (mkkit::actionButton(kIconAccept, tr("Mute"), {.iconFont = iconFont})) {
         const std::string until = m_muteDays ? dateAfter(nowText(), static_cast<unsigned>(m_muteDays)) : std::string();
         std::string error;
-        if (!muteTest(m_project, {m_testSelected, until, m_muteWhy}, error)) setStatus(error, true);
+        if (!muteTest(m_project, {m_testSelected, until, m_muteWhy}, error)) setStatus(said(error), true);
         m_muted = readMuted(m_project);
         m_muteWhy[0] = 0;
         ImGui::CloseCurrentPopup();

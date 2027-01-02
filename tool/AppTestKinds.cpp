@@ -140,7 +140,7 @@ long long changedAt(const std::string& file) {
 void App::acceptNumbers(const TestItem& item) {
     std::string error;
     if (!acceptPerf(resultsFolder(m_project, m_settings), item.id, error)) {
-        setStatus(trf("Cannot save: %s", error.c_str()), true);
+        setStatus(trf("Cannot save: %s", said(error).c_str()), true);
         return;
     }
     if (const auto it = m_results.find(item.id); it != m_results.end()) {
@@ -294,7 +294,7 @@ void App::approvePictures(const std::vector<TestItem>& items) {
     for (const TestItem& i : items) {
         std::string error;
         if (approvePicture(m_project, i.id, i.name, error)) again.push_back(i);
-        else setStatus(trf("Cannot approve %s: %s", i.name.c_str(), error.c_str()), true);
+        else setStatus(trf("Cannot approve %s: %s", i.name.c_str(), said(error).c_str()), true);
     }
     if (again.empty()) return;
     setStatus(again.size() == 1 ? trf("Approved %s", pathFrom(m_project.directory, approvedPicture(m_project, again[0].name)).c_str()) : trf("Approved %d pictures", static_cast<int>(again.size())), false);
@@ -447,7 +447,7 @@ void App::drawNewTest() {
         inputText("##camera", m_new.camera, "0 3 -8 0 0");
     }
     if (m_new.kind == kGameplay) ImGui::TextWrapped("%s", tr("Then say under Checks what must be true, such as a field's value after 3s."));
-    if (!m_new.error.empty()) ImGui::TextColored(mkkit::danger(), "%s", m_new.error.c_str());
+    if (!m_new.error.empty()) ImGui::TextColored(mkkit::danger(), "%s", said(m_new.error).c_str());
     ImGui::BeginDisabled(mkcontract::trim(m_new.name).empty());
     if (mkkit::actionButton(kIconAdd, tr("Add"), {.primary = true, .iconFont = iconFont})) {
         std::string name = mkcontract::trim(m_new.name);
