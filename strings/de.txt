@@ -414,3 +414,6 @@ In the worst = Im schlimmsten
 That frame = Dieser Frame
 %.0f ms at %.1f s = %.0f ms bei %.1f s
 A known failure that shouldn't fail the run while somebody works on it. Written to qa/muted.txt for the whole team = Bekannter Fehler, der den Lauf nicht scheitern lassen soll, während jemand daran arbeitet. In qa/muted.txt fürs ganze Team
+screens are checked by MkUI, which isn't installed (get it in MkManager, or name its folder in MEALKIT_TOOLS) = Bildschirme prüft MkUI, das nicht installiert ist (im MkManager holen oder seinen Ordner in MEALKIT_TOOLS angeben)
+a scene shot is drawn by MkRender, which isn't installed (get it in MkManager, or name its folder in MEALKIT_TOOLS) = Das Bild einer Szene zeichnet MkRender, das nicht installiert ist (im MkManager holen oder seinen Ordner in MEALKIT_TOOLS angeben)
+the game isn't built (build/<os>/Release/bin) = Das Spiel ist nicht gebaut (build/<os>/Release/bin)

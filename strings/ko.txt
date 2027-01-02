@@ -421,3 +421,6 @@ In the worst = 가장 심할 때
 That frame = 그 프레임
 %.0f ms at %.1f s = %.0f ms (%.1f초)
 A known failure that shouldn't fail the run while somebody works on it. Written to qa/muted.txt for the whole team = 고치는 동안 전체 결과를 실패로 만들면 안 되는 알려진 실패예요. 팀이 함께 보도록 qa/muted.txt에 적어요
+screens are checked by MkUI, which isn't installed (get it in MkManager, or name its folder in MEALKIT_TOOLS) = 화면 검사는 MkUI가 하는데 설치되어 있지 않아요 (MkManager에서 받거나, MEALKIT_TOOLS에 폴더를 지정하세요)
+a scene shot is drawn by MkRender, which isn't installed (get it in MkManager, or name its folder in MEALKIT_TOOLS) = 씬 사진은 MkRender가 그리는데 설치되어 있지 않아요 (MkManager에서 받거나, MEALKIT_TOOLS에 폴더를 지정하세요)
+the game isn't built (build/<os>/Release/bin) = 게임이 아직 빌드되지 않았어요 (build/<os>/Release/bin)

@@ -1140,7 +1140,7 @@ void App::drawTestDetail() {
         ImGui::EndDisabled();
     }
     ImGui::PushStyleColor(ImGuiCol_Text, r.state == TestState::Failed ? mkkit::danger() : mkkit::warning());
-    for (const std::string& line : r.failures) ImGui::TextWrapped("%s", line.c_str());
+    for (const std::string& line : r.failures) ImGui::TextWrapped("%s", tr(line.c_str())); // why a test can't run has a line in strings/
     ImGui::PopStyleColor();
     if (!r.needs.empty()) {
         if (const std::string manager = mkcontract::installedManager(); !manager.empty()) {
